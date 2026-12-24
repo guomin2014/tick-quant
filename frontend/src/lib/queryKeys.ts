@@ -136,6 +136,9 @@ export const QK = {
   guardianOverview:     ['backtest-guardian-overview'] as const,
   guardianRuns:         ['backtest-guardian-runs'] as const,
   labReport:            ['backtest-lab-report'] as const,
+  /** 交易信号条件重放明细 (信号列 × 标的 × 信号日) */
+  signalDetail:         (signal: string, symbol: string, date: string) =>
+                          ['backtest-signal-detail', signal, symbol, date] as const,
   researchCandidates:  ['research-candidates'] as const,
   strategyLinkOptions: (assetType?: 'stock' | 'etf') => assetType
     ? ['strategy-link-options', assetType] as const

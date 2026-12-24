@@ -78,6 +78,66 @@ def status():
     return {"available": True}
 
 
+@router.get("/signal-detail")
+def signal_detail(
+    request: Request,
+    signal: str = Query(..., description="信号输出列名 (signal_*/csg_*)"),
+    symbol: str = Query(...),
+    day: date = Query(..., alias="date", description="信号触发日 YYYY-MM-DD"),
+):
+    """重放信号条件取值: 返回每条条件的左右值与判定结果 (交易明细展开展示)。"""
+    from app.backtest.signal_detail import build_signal_detail
+
+    try:
+        return build_signal_detail(
+            request.app.state.repo,
+            request.app.state.repo.store.data_dir,
+            column=signal,
+            symbol=symbol,
+            day=day,
+        )
+    except LookupError as e:
+        raise HTTPException(status_code=404, detail=str(e)) from e
+
+
+@router.get("/entry-detail")
+def entry_detail(
+    request: Request,
+    strategy_id: str = Query(...),
+    symbol: str = Query(...),
+    day: date = Query(..., alias="date", description="入场信号日 YYYY-MM-DD"),
+    params: str | None = Query(None, description="策略参数 JSON (回测 config.params)"),
+    overrides: str | None = Query(None, description="策略覆盖 JSON (回测 config.overrides)"),
+    asset_type: str = Query("stock"),
+):
+    """重放 filter_history 类策略的入场条件取值 (交易回放「触发条件」面板)。"""
+    from app.backtest.trade_trigger import build_entry_detail
+
+    strategy_engine = getattr(request.app.state, "strategy_engine", None)
+    if strategy_engine is None:
+        raise HTTPException(status_code=503, detail="策略引擎不可用")
+    try:
+        params_d = json.loads(params) if params else None
+        overrides_d = json.loads(overrides) if overrides else None
+    except json.JSONDecodeError as e:
+        raise HTTPException(status_code=400, detail=f"params/overrides 不是合法 JSON: {e}") from e
+    try:
+        return build_entry_detail(
+            _get_engine(request),
+            strategy_engine,
+            strategy_id=strategy_id,
+            symbol=symbol,
+            day=day,
+            params=params_d,
+            overrides=overrides_d,
+            asset_type=asset_type,
+        )
+    except LookupError as e:
+        raise HTTPException(status_code=404, detail=str(e)) from e
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e)) from e
+
+
 # ================================================================
 # 信号回测 (现有接口，保持不变)
 # ================================================================

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { AnimatePresence, motion } from 'framer-motion'
-import { Clock, X } from 'lucide-react'
+import { Clock, X, ListChecks } from 'lucide-react'
 import { StockPanel } from '@/components/StockPanel'
 import { NavPager, NavWrapToast } from '@/components/NavPager'
 import type { ChartMarker, ChartPriceLine, ChartRange } from '@/lib/chart-types'
@@ -9,6 +9,7 @@ import type { BacktestPriceBasis, StrategyBacktestTrade } from '@/lib/api'
 import { klineDailyQueryOptions } from '@/lib/kline'
 import { useListNav } from '@/lib/useListNav'
 import { tradeNavKey, type TradeNavItem } from '../tradeNav'
+import { TradeTriggerPanel } from './TradeTriggerPanel'
 import { fmtPct, fmtPrice, priceColorClass, pricePrecision } from '@/lib/format'
 import { useDialogBackdrop } from '@/lib/useDialogBackdrop'
 
@@ -17,7 +18,25 @@ export type TradeNavSource = 'daily' | 'trades'
 
 interface Props {
   trade: StrategyBacktestTrade | null
-  config?: { matching?: string; entry_fill?: string; exit_fill?: string; minute_fill?: boolean }
+  config?: {
+    matching?: string
+    entry_fill?: string
+    exit_fill?: string
+    minute_fill?: boolean
+    strategy_id?: string
+    params?: Record<string, any> | null
+    overrides?: Record<string, any> | null
+    asset_type?: string
+  }
+  strategyInfo?: {
+    name?: string
+    stop_loss?: number | null
+    take_profit?: number | null
+    trailing_stop?: number | null
+    trailing_take_profit_activate?: number | null
+    trailing_take_profit_drawdown?: number | null
+    max_hold_days?: number | null
+  } | null
   minuteStrategy?: boolean
   assetType?: 'stock' | 'etf'
   priceBasis?: BacktestPriceBasis
@@ -66,8 +85,9 @@ function fillCaption(day: string, minute: string | undefined, side: string) {
   return `${day} ${minute} ${session}${side}`
 }
 
-export function TradeKlineModal({ trade, config, minuteStrategy, assetType, priceBasis, isSnapshotRun, navItems, currentKey, onNavigate, onClose }: Props) {
+export function TradeKlineModal({ trade, config, strategyInfo, minuteStrategy, assetType, priceBasis, isSnapshotRun, navItems, currentKey, onNavigate, onClose }: Props) {
   const [showIntraday, setShowIntraday] = useState(false)
+  const [showSignals, setShowSignals] = useState(true)
   const [selection, setSelection] = useState<{ key: string; date: string } | null>(null)
   const [resolvedAsset, setResolvedAsset] = useState<{ symbol: string; type: string } | null>(null)
   const backdrop = useDialogBackdrop(onClose)
@@ -267,6 +287,19 @@ export function TradeKlineModal({ trade, config, minuteStrategy, assetType, pric
                 </div>
                 <button
                   type="button"
+                  aria-pressed={showSignals}
+                  onClick={() => setShowSignals(v => !v)}
+                  className={`inline-flex items-center gap-1 rounded px-2 py-1 text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/60 ${
+                    showSignals
+                      ? 'border border-accent/30 bg-accent/15 text-accent'
+                      : 'border border-border bg-elevated text-secondary hover:border-accent/30'
+                  }`}
+                >
+                  <ListChecks className="h-3 w-3" />
+                  触发
+                </button>
+                <button
+                  type="button"
                   aria-pressed={showIntraday}
                   onClick={toggleIntraday}
                   className={`inline-flex items-center gap-1 rounded px-2 py-1 text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/60 ${
@@ -301,6 +334,12 @@ export function TradeKlineModal({ trade, config, minuteStrategy, assetType, pric
                     <span className="text-bear">{fmtPrice(fill.price, precision)} × {fill.shares} 股</span>
                   </button>
                 ))}
+              </div>
+            )}
+
+            {showSignals && (
+              <div className="max-h-64 shrink-0 overflow-y-auto border-b border-border px-4 py-3 sm:px-5">
+                <TradeTriggerPanel trade={trade} config={config} strategyInfo={strategyInfo} />
               </div>
             )}
 

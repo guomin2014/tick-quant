@@ -2113,6 +2113,63 @@ export interface StrategyBacktestTrade {
   exit_signal_id?: string | null
 }
 
+export interface StrategySignalConditionDetail {
+  left: string
+  left_days: number
+  left_value: number | string | null
+  left_date: string | null
+  op: string
+  op_label: string
+  right: string
+  right_kind: 'field' | 'const' | 'const_str'
+  right_days: number
+  right_value: number | string | null
+  right_date: string | null
+  passed: boolean | null
+}
+
+export interface TradeTriggerCondition {
+  key?: string
+  label: string
+  expression?: string
+  op?: string
+  op_label?: string
+  threshold?: number | string | null
+  value: number | string | null
+  unit?: string
+  passed?: boolean | null
+  detail?: string
+}
+
+export interface EntryTriggerDetail {
+  supported: boolean
+  strategy_id: string
+  strategy_name?: string
+  execution_backend?: string
+  symbol: string
+  date: string
+  passed: boolean
+  candidate_hit?: boolean
+  rules?: string | null
+  conditions: TradeTriggerCondition[]
+  fields: Record<string, number | string | null>
+  params?: Record<string, any>
+  basic_filter?: Record<string, any>
+}
+
+export interface StrategySignalDetail {
+  found: boolean
+  signal_id?: string | null
+  signal_name?: string | null
+  signal_column: string
+  timeframe?: string
+  supported?: boolean
+  symbol: string
+  date: string
+  conditions: StrategySignalConditionDetail[]
+  passed: boolean | null
+}
+
 export interface BacktestEvidenceCheck {
   kind: string
   cutoff: string
@@ -2420,6 +2477,9 @@ export interface PluginDataSourceItem {
   key_manage_url?: string  // Key/账务管理页 (可选): 插件详情展示入口链接
   key_manage_label?: string // 账户入口文案，缺省使用「管理 Key / 查看账户用量」
   register_url?: string    // 插件详情中的「注册」链接
+  endpoint_config?: boolean // 声明后设置页提供服务地址输入框 (先探后存)
+  endpoint_env?: string    // 地址环境变量名 (仅展示/文档用途)
+  endpoint_url?: string    // 当前生效服务地址 (secrets.json > 环境变量 > 插件默认)
 }
 
 /** 数据源路由偏好字段 (每个能力一个, 与后端能力注册表一一对应) */
@@ -3372,6 +3432,14 @@ export const api = {
   },
   clearPluginKey: (plugin: string) =>
     request<PluginKeyResult>(`/api/settings/plugin-key/${encodeURIComponent(plugin)}`, { method: 'DELETE' }),
+  savePluginEndpoint: (plugin: string, url: string) =>
+    request<PluginKeyResult>('/api/settings/plugin-endpoint', {
+      method: 'POST',
+      body: JSON.stringify({ plugin, url }),
+      timeoutMs: 75_000,
+    }),
+  clearPluginEndpoint: (plugin: string) =>
+    request<PluginKeyResult>(`/api/settings/plugin-endpoint/${encodeURIComponent(plugin)}`, { method: 'DELETE' }),
   testDataSource: (
     provider: string,
     dataset: string,
@@ -4474,6 +4542,31 @@ export const api = {
 
   strategyBacktestEvidence: (runId: string) =>
     request<BacktestEvidence>(`/api/backtest/strategy/runs/${encodeURIComponent(runId)}/evidence`),
+
+  strategySignalDetail: (signal: string, symbol: string, date: string) =>
+    request<StrategySignalDetail>(
+      `/api/backtest/signal-detail?signal=${encodeURIComponent(signal)}&symbol=${encodeURIComponent(symbol)}&date=${encodeURIComponent(date)}`,
+      { quiet: true },
+    ),
+
+  strategyEntryDetail: (args: {
+    strategy_id: string
+    symbol: string
+    date: string
+    params?: Record<string, any> | null
+    overrides?: Record<string, any> | null
+    asset_type?: string
+  }) => {
+    const qs = new URLSearchParams({
+      strategy_id: args.strategy_id,
+      symbol: args.symbol,
+      date: args.date,
+    })
+    if (args.params) qs.set('params', JSON.stringify(args.params))
+    if (args.overrides) qs.set('overrides', JSON.stringify(args.overrides))
+    if (args.asset_type) qs.set('asset_type', args.asset_type)
+    return request<EntryTriggerDetail>(`/api/backtest/entry-detail?${qs.toString()}`, { quiet: true })
+  },
 
   strategyBacktestRun: (payload: {
     strategy_id: string

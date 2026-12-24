@@ -3972,6 +3972,7 @@ export function StrategyBacktest({ loadCandidate, onLoadConsumed, snapshotInput 
       <TradeKlineModal
         trade={selectedTrade}
         config={result?.config}
+        strategyInfo={result?.strategy_info}
         minuteStrategy={result?.strategy_info?.execution_backend === 'minute_filter'}
         priceBasis={resultPriceBasis}
         isSnapshotRun={!!snapshotInput}

@@ -111,6 +111,8 @@ AI 策略 `.py` 未声明发布状态时默认导入为草稿；资源包中明�
 
 `filter_backtest` 接收已应用基础筛选的多日日线。逐日命中的 `(symbol, date)` 必须与 `filter` 一致，每日判断只能使用该交易时点已经可用的信息。需要的行情列可通过 `REQUIRED_FEATURES` 声明。
 
+`filter_history` 策略还可以可选实现 `explain_entry(panel, symbol, day, params) -> dict`, 供回测交易回放展示入场条件取值: `panel` 为该标的 `date <= day` 的完整特征面板, 返回 `{"passed": bool, "conditions": [{key,label,expression,op,threshold,value,unit,passed}], "fields": {name: value}}`。未实现时回测回放回退展示 `RULES` 文本与 `REQUIRED_FEATURES` 当日字段值。
+
 ---
 
 ## 新增示例策略(贡献者)
