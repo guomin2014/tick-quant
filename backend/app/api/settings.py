@@ -570,6 +570,11 @@ class PluginKeyIn(BaseModel):
     api_key: str
 
 
+class PluginEndpointIn(BaseModel):
+    plugin: str
+    url: str
+
+
 class DataSourceJobTimeoutPrefs(BaseModel):
     data_source_job_timeout_s: int = Field(ge=60)
     data_source_long_job_timeout_s: int = Field(ge=60)
@@ -826,6 +831,88 @@ def clear_plugin_key(name: str) -> dict:
     if not manifest.get("api_key_env"):
         raise HTTPException(status_code=400, detail=f"插件 '{name}' 不支持在界面配置 Key")
     secrets_store.clear(f"{name.lower()}_api_key")
+    custom_sources.refresh_plugin(name)
+    status = next((p for p in custom_sources.list_plugins() if p["name"] == name), None)
+    return {
+        "ok": True,
+        "plugin_available": bool(status and status.get("available")),
+        "plugin": status,
+    }
+
+
+def _normalize_plugin_endpoint(url: str) -> str:
+    """插件服务地址归一化: 去空白、补 http:// 前缀、去尾部斜杠; 非法返回空串。"""
+    text = (url or "").strip()
+    if not text or any(ch.isspace() for ch in text):
+        return ""
+    if "://" not in text:
+        text = f"http://{text}"
+    from urllib.parse import urlsplit
+
+    try:
+        parts = urlsplit(text)
+    except ValueError:
+        return ""
+    if parts.scheme not in ("http", "https") or not parts.hostname:
+        return ""
+    return text.rstrip("/")
+
+
+@router.post("/plugin-endpoint")
+def save_plugin_endpoint(req: PluginEndpointIn) -> dict:
+    """保存插件服务地址(先探后存, 对齐 /plugin-key 语义)。
+
+    流程: 归一化 URL → probe_plugin_endpoint 用候选地址实探 → 有效才写
+    secrets.json ({plugin}_base_url) → 定向刷新当前插件。
+    """
+    from app.data_providers import custom as custom_sources
+
+    name = req.plugin.strip().lower()
+    url = _normalize_plugin_endpoint(req.url)
+    if not url:
+        return {"ok": False, "error": "地址格式无效, 示例: 192.168.3.223:27709"}
+    from contextlib import nullcontext
+
+    from app.data_providers.custom import packages
+    external = packages.read_state(name) is not None
+    with packages.mutation() if external else nullcontext():
+        ok, message = custom_sources.probe_plugin_endpoint(name, url)
+        if not ok:
+            return {"ok": False, "reason": "probe_failed" if ok is None else "unreachable", "error": message}
+        previous = secrets_store.load().get(f"{name}_base_url") if external else None
+        secrets_store.save({f"{name}_base_url": url})
+        try:
+            if external:
+                custom_sources.refresh_plugin(name, strict=True)
+            else:
+                custom_sources.refresh_plugin(name)
+        except ValueError:
+            if previous is None:
+                secrets_store.clear(f"{name}_base_url")
+            else:
+                secrets_store.save({f"{name}_base_url": previous})
+            return {"ok": False, "error": "插件初始化失败，已保留原配置"}
+    status = next((p for p in custom_sources.list_plugins() if p["name"] == name), None)
+    return {
+        "ok": True,
+        "endpoint_url": url,
+        "probe_message": message if message and message != "ok" else None,
+        "plugin_available": bool(status and status.get("available")),
+        "plugin": status,
+    }
+
+
+@router.delete("/plugin-endpoint/{name}")
+def clear_plugin_endpoint(name: str) -> dict:
+    """清除插件的界面配置服务地址; 环境变量与插件默认值仍然生效。"""
+    from app.data_providers import custom as custom_sources
+
+    manifest = custom_sources.plugin_manifest(name)
+    if manifest is None:
+        raise HTTPException(status_code=404, detail=f"插件 '{name}' 不存在")
+    if not manifest.get("endpoint_config"):
+        raise HTTPException(status_code=400, detail=f"插件 '{name}' 不支持在界面配置服务地址")
+    secrets_store.clear(f"{name.lower()}_base_url")
     custom_sources.refresh_plugin(name)
     status = next((p for p in custom_sources.list_plugins() if p["name"] == name), None)
     return {

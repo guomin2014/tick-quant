@@ -696,7 +696,54 @@ def _manifest_status(manifest, available, reason, origin="builtin"):
         "key_manage_url": manifest.get("key_manage_url", ""),
         "key_manage_label": manifest.get("key_manage_label", ""),
         "register_url": manifest.get("register_url", ""),
+        # 服务地址可配置 (可选): 设置页提供地址输入框, 先探后存;
+        # endpoint_url 为当前生效地址 (插件模块 endpoint_url() 返回, 供展示)
+        "endpoint_config": bool(manifest.get("endpoint_config")),
+        "endpoint_env": str(manifest.get("endpoint_env", "") or ""),
+        "endpoint_url": _plugin_endpoint_url(manifest),
     }
+
+
+def _plugin_endpoint_url(manifest: dict) -> str:
+    """endpoint_config 插件当前生效服务地址; 插件未提供 endpoint_url 或解析失败返回空串。"""
+    check_ref = str(manifest.get("check") or "")
+    if not manifest.get("endpoint_config") or ":" not in check_ref:
+        return ""
+    try:
+        module = importlib.import_module(check_ref.split(":", 1)[0])
+        func = getattr(module, "endpoint_url", None)
+        return str(func()) if callable(func) else ""
+    except Exception:  # noqa: BLE001 — 状态展示尽力而为, 不阻断注册
+        return ""
+
+
+def probe_plugin_endpoint(name: str, url: str) -> tuple[bool | None, str]:
+    """调用插件 check 函数探测候选服务地址 (不落盘)。
+
+    约定: 声明 endpoint_config 的插件, 其 check 函数接受可选首参 url
+    (如 availability(base_url=None)); 无参调用兼容 loader 启动自检。
+    """
+    manifest = plugin_manifest(name)
+    if manifest is None:
+        return None, f"插件 '{name}' 不存在"
+    if not manifest.get("endpoint_config"):
+        return None, f"插件 '{name}' 不支持在界面配置服务地址"
+    check_ref = str(manifest.get("check") or "")
+    if not check_ref:
+        return None, f"插件 '{name}' 未声明可用性检测"
+    try:
+        func = _load_entry(check_ref)
+    except Exception as e:  # noqa: BLE001
+        return None, f"插件 '{name}' check 加载失败: {e}"
+    try:
+        result = func(url)
+    except TypeError:
+        return None, f"插件 '{name}' 的 check 不支持地址探测参数"
+    except Exception as e:  # noqa: BLE001 — 探测失败本身是有效结果
+        return False, str(e)
+    if isinstance(result, tuple):
+        return bool(result[0]), str(result[1])
+    return bool(result), "ok" if result else "不可用"
 
 
 def _register_one_plugin(manifest: dict) -> None:

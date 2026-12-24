@@ -36,6 +36,8 @@ entry: app.plugins.my_source.provider:MyProvider   # provider 类的导入路径
 check: app.plugins.my_source.bridge:availability   # 可用性检测函数(可选)
 datasets: [realtime]                     # 支持: daily/adj_factor/minute/realtime/depth5/full_minute/financial
 api_key_env: MY_SOURCE_API_KEY           # (可选)声明后设置页提供 Key 输入框
+endpoint_config: true                    # (可选)声明后设置页提供服务地址输入框
+endpoint_env: MY_SOURCE_URL              # (可选)地址环境变量名, 仅文档/展示用途
 hidden: false                            # (可选)true = 已加载但对设置页隐藏,不注册不展示
 description: |
   ## 接入说明
@@ -72,6 +74,21 @@ TickFlow 的「先探后存」语义:
 3. 保存后自动重载数据源注册表, 插件即刻变为可切换
 4. 插件取 Key 用 `secrets_store.get_env_backed_secret("{name}_api_key", api_key_env)`,
    保证 secrets.json 与 .env 两条配置路径一致
+
+#### endpoint_config(界面配置服务地址)
+
+声明 `endpoint_config: true` 的插件可以在设置页配置服务地址(如内网部署的
+HTTP 服务), 对齐 Key 的「先探后存」语义:
+
+1. check 函数签名写成 `availability(base_url: str | None = None)`;
+   loader 启动自检无参调用, 保存探测时后端传入候选地址。
+2. 模块级 `endpoint_url() -> str` 返回当前生效地址, 供设置页状态展示。
+3. 保存流程: 地址归一化(补 `http://`、去尾斜杠) → `probe_plugin_endpoint`
+   调 check 函数实探 → 有效才写 `secrets.json` 的 `{name}_base_url` →
+   重载插件注册表。清除后回退环境变量/插件默认值。
+4. 地址解析优先级由插件自定(约定 secrets.json > 环境变量 > 默认值);
+   `endpoint_env` 字段仅作文档/展示用途, 声明环境变量名。
+5. 内置示例: `tdxquantlocal`(默认 `http://192.168.3.223:27709`)。
 
 ### runtime 字段说明
 
@@ -392,6 +409,13 @@ uv run --extra dev python -m ruff check app/plugins/<your_plugin>/ tests/test_<y
   - `client.py` — httpx 客户端(X-api-key 认证 + 统一信封解包 + 分页 + 页间隔限频 + 单只/批量日K + dump 预签名下载, S3 下载不带 Key 头)
   - `provider.py` — Provider 实现(实测/文档双字段名映射、百分数→小数制、volume 股→手、上海零点戳 +8h 时区、dump 按 release 版本缓存、软失败、Key 探测)
   - `tests/test_fuyao_provider.py`、`tests/test_fuyao_historical_batch.py` — Provider 与批量历史契约测试, 是新插件的测试范本
+
+- **`backend/app/plugins/tdxquantlocal/`** — 通达信客户端本地 HTTP 数据源(runtime: none, 纯 httpx 零额外依赖)
+  - 提供 `daily`、`adj_factor`、`minute`、`full_minute` 四项; **不含 realtime/depth5**(本地接口无快照端点), 未声明 financial → 回退 TickFlow
+  - 通道: 通达信客户端内置 TQ 服务 `POST <服务地址>/`(`{"id","method","params"}` 信封, `get_market_data`/`get_divid_factors`/`stock_universe`), 无需 Key、无需 DLL; 地址在设置页可配(默认 `http://192.168.3.223:27709`, secrets.json > `TDXQUANT_LOCAL_URL` > 默认), availability = ping 探测, 不可达时状态页给出配置入口
+  - `client.py` — HTTP 客户端(信封解包 + ErrorId 错误映射 + 单次 24 万根上限切块、按 100 只/批对齐进度回调)
+  - `provider.py` — Provider 实现(口径与 `tdxquant` 一致: 原始价 `dividend_type=none`、股→手、万元→元、除权事件每10股→每股 + 前收盘价配价推导 ex_factor、分钟线北京墙钟 naive; `get_intraday_latest` 经 `stock_universe` 取全市场最新 N 根); 分钟线深度取决于客户端已下载量(通常需 Level2)
+  - `tests/test_tdxquantlocal_provider.py` — 假 client 契约测试(单位映射、批切块、除权公式、可用性两态)
 
 插件可抛出 `app.data_providers.base.ProviderRequestError` 将历史分钟请求失败传递给任务层。任务会标记为失败，正常停牌、休市或窗口内无数据仍返回空结果。
 

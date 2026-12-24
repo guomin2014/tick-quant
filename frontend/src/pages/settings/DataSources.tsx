@@ -521,6 +521,147 @@ export function PluginKeyConfig({ plugin }: { plugin: PluginDataSourceItem }) {
   )
 }
 
+/** 插件服务地址配置区块 (endpoint_config 声明的插件)。
+ *  先探后存: 后端用候选地址实探一次, 不可达不落盘; secrets.json 优先于环境变量。 */
+export function PluginEndpointConfig({ plugin }: { plugin: PluginDataSourceItem }) {
+  const qc = useQueryClient()
+  const [urlInput, setUrlInput] = useState('')
+  const [saved, setSaved] = useState(false)
+
+  const invalidate = () => {
+    qc.invalidateQueries({ queryKey: QK.dataSources })
+    qc.invalidateQueries({ queryKey: QK.capabilityMatrix })
+    qc.invalidateQueries({ queryKey: QK.capabilities })
+    qc.invalidateQueries({ queryKey: QK.quoteStatus })
+  }
+
+  const save = useMutation({
+    mutationFn: () => api.savePluginEndpoint(plugin.name, urlInput.trim()),
+    onSuccess: (data) => {
+      invalidate()
+      if (data.ok) {
+        setUrlInput('')
+        setSaved(true)
+        setTimeout(() => setSaved(false), 2000)
+      }
+    },
+    onError: (e: Error) => toast(`保存失败: ${e.message}`, 'error'),
+  })
+
+  const clear = useMutation({
+    mutationFn: () => api.clearPluginEndpoint(plugin.name),
+    onSuccess: (data) => {
+      invalidate()
+      if (data.ok) {
+        save.reset()
+        setSaved(false)
+        toast(
+          data.plugin_available
+            ? '已清除界面配置的地址(环境变量与默认值仍然生效)'
+            : '地址已清除,插件不再可用',
+          'success',
+        )
+      }
+    },
+    onError: (e: Error) => toast(`清除失败: ${e.message}`, 'error'),
+  })
+
+  return (
+    <div>
+      <div className="mb-2 flex flex-wrap items-center gap-x-2 gap-y-1">
+        <Radio className="h-3.5 w-3.5 text-secondary" />
+        <h4 className="text-xs font-medium text-foreground">服务地址</h4>
+        {plugin.endpoint_env && (
+          <span className="break-all font-mono text-[11px] text-secondary">{plugin.endpoint_env}</span>
+        )}
+      </div>
+
+      <p className="text-xs text-secondary leading-relaxed mb-4">
+        填写数据源服务的网络地址(支持 http/https, 可省略 http:// 前缀)。
+        地址保存在本地, 保存前会先实测连通性; 环境变量可作为后备配置。
+      </p>
+
+      {/* 当前生效地址 */}
+      <div className="flex items-center justify-between mb-4">
+        <div className="min-w-0">
+          <div className="text-[10px] uppercase tracking-widest text-muted">当前地址</div>
+          <div className="mt-1 flex items-center gap-2 min-w-0">
+            {plugin.available ? (
+              <>
+                <CheckCircle2 className="h-4 w-4 text-bear shrink-0" />
+                <span className="font-mono text-sm text-foreground truncate" title={plugin.endpoint_url}>
+                  {plugin.endpoint_url || '—'}
+                </span>
+              </>
+            ) : (
+              <>
+                <AlertCircle className="h-4 w-4 text-muted shrink-0" />
+                <span className="font-mono text-sm text-muted truncate" title={plugin.endpoint_url || plugin.status}>
+                  {plugin.endpoint_url || '未配置'}
+                </span>
+                <span className="text-xs text-muted/70 truncate" title={plugin.status}>{plugin.status}</span>
+              </>
+            )}
+          </div>
+        </div>
+        {plugin.endpoint_url && (
+          <button
+            onClick={() => clear.mutate()}
+            disabled={clear.isPending}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-btn bg-elevated text-secondary hover:text-danger text-xs transition-colors duration-150 ease-smooth disabled:opacity-50 shrink-0"
+          >
+            <Trash2 className="h-3 w-3" />
+            清除
+          </button>
+        )}
+      </div>
+
+      {/* 输入 */}
+      <form
+        onSubmit={(e) => { e.preventDefault(); if (urlInput.trim()) save.mutate() }}
+        className="space-y-2"
+      >
+        <input
+          aria-label={`${plugin.display_name} 服务地址`}
+          type="text"
+          placeholder={plugin.available ? '输入新地址替换当前' : '例如 192.168.3.223:27709'}
+          value={urlInput}
+          onChange={(e) => {
+            setUrlInput(e.target.value)
+            if (saved) setSaved(false)
+            if (save.isSuccess || save.isError) save.reset()
+          }}
+          autoComplete="off"
+          className="w-full px-3 py-2 rounded-input bg-base border border-border text-sm font-mono focus:outline-none focus:border-accent transition-colors duration-150 ease-smooth"
+        />
+        <button
+          type="submit"
+          disabled={save.isPending || (!urlInput.trim() && !saved)}
+          className="w-full h-9 rounded-xl bg-accent text-white text-sm font-semibold flex items-center justify-center gap-2 hover:bg-accent/90 disabled:opacity-40 transition-all"
+        >
+          {save.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : saved ? <Check className="h-4 w-4" /> : <Save className="h-4 w-4" />}
+          {save.isPending ? '检测中...' : saved ? '已保存' : '保存并检测'}
+        </button>
+      </form>
+
+      {save.data?.ok && save.data.probe_message && (
+        <p className="mt-3 text-xs text-secondary" role="status">{save.data.probe_message}</p>
+      )}
+      {save.data && !save.data.ok && (
+        <div className="mt-3 text-xs text-danger flex items-center gap-1.5" role="alert">
+          <AlertCircle className="h-3 w-3 shrink-0" />
+          {save.data.error || '检测失败，地址未保存'}
+        </div>
+      )}
+      {save.isError && (
+        <div className="mt-3 text-xs text-danger">
+          保存失败:{String((save.error as Error).message)}
+        </div>
+      )}
+    </div>
+  )
+}
+
 /** 能力芯片: 三态 — 服务中(高亮+勾) / 已适配(灰) / 档位锁定(锁, 仅 TickFlow)。
  *  paid (插件 billing="points"): 每个芯片尾标注「积分」角标 — 该能力按积分计费。 */
 function CapabilityChips({ caps, servingSet, isTickFlow, paid = false }: {
@@ -765,8 +906,8 @@ export function SettingsDataSourcesPanel({ highlight }: { highlight?: string } =
               <div
                 key={item.name}
                 onClick={() => {
-                  // 外部插件始终可打开管理详情；内置插件沿用 Key 配置入口。
-                  if (pluginUnavailable && !plugin?.api_key_env && plugin?.origin !== 'external') return
+                  // 外部插件始终可打开管理详情；内置插件沿用 Key/地址配置入口。
+                  if (pluginUnavailable && !plugin?.api_key_env && !plugin?.endpoint_config && plugin?.origin !== 'external') return
                   setSelected(item.name)
                   // 只有用户自定义源 (YAML) 才进编辑器; tickflow 和插件不可编辑
                   if (customNames.has(item.name)) {
@@ -774,7 +915,7 @@ export function SettingsDataSourcesPanel({ highlight }: { highlight?: string } =
                   }
                 }}
                 className={`relative text-left rounded-lg border px-3.5 py-3 transition-all ${
-                  pluginUnavailable && !plugin?.api_key_env && plugin?.origin !== 'external'
+                  pluginUnavailable && !plugin?.api_key_env && !plugin?.endpoint_config && plugin?.origin !== 'external'
                     ? 'border-border/40 bg-elevated/10 opacity-70'
                     : isSelected
                       ? 'border-accent/50 bg-accent/5 ring-1 ring-accent/20 cursor-pointer'
@@ -812,7 +953,9 @@ export function SettingsDataSourcesPanel({ highlight }: { highlight?: string } =
                       : pluginUnavailable
                         ? (plugin?.runtime === 'none' && plugin?.api_key_env
                             ? '点击配置 Key'
-                            : (plugin?.install_hint || plugin?.status || ''))
+                            : plugin?.endpoint_config
+                              ? '点击配置地址'
+                              : (plugin?.install_hint || plugin?.status || ''))
                         : ''}
                   </span>
                   <div className="flex items-center gap-1 shrink-0">
@@ -1032,8 +1175,8 @@ function PluginDetail({ plugin, isActive, matrixCaps, servingSet, refresh }: {
       {/* 主体: 操作 + Key 配置 (左) | 能力适配表 (右), 布局对齐 TickFlow 详情 */}
       <div className="mt-5 pt-5 border-t border-border grid grid-cols-1 lg:grid-cols-[1fr_1.15fr] gap-6 items-start">
         <div className="min-w-0">
-          {/* 独立状态行仅用于无 Key 配置区的插件; 有 Key 区时「状态」行已展示, 避免重复 */}
-          {!plugin.available && !plugin.api_key_env && (
+          {/* 独立状态行仅用于无 Key/地址配置区的插件; 有配置区时状态行已展示, 避免重复 */}
+          {!plugin.available && !plugin.api_key_env && !plugin.endpoint_config && (
             <div className="flex items-center gap-3">
               <span className="text-xs text-muted">{plugin.status}</span>
             </div>
@@ -1043,6 +1186,13 @@ function PluginDetail({ plugin, isActive, matrixCaps, servingSet, refresh }: {
           {plugin.api_key_env && plugin.enabled !== false && (
             <div className={plugin.available ? 'mt-4' : ''}>
               <PluginKeyConfig plugin={plugin} />
+            </div>
+          )}
+
+          {/* 服务地址配置 (声明了 endpoint_config 的插件) */}
+          {plugin.endpoint_config && plugin.enabled !== false && (
+            <div className={plugin.api_key_env || plugin.available ? 'mt-4' : ''}>
+              <PluginEndpointConfig plugin={plugin} />
             </div>
           )}
         </div>
