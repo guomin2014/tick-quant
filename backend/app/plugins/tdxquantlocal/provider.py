@@ -226,6 +226,8 @@ def _minute_dt(compact_date, hhmmss) -> datetime | None:
 
 # 全市场分钟一轮数千标的, "返回非空但解析 0 行" 的诊断样本只打前几个防刷屏
 _UNPARSED_MINUTE_SAMPLES = 0
+# "返回非空但全部落在请求窗口外" 的诊断样本上限 (窗口外=客户端未下载该时段)
+_OUT_OF_WINDOW_MINUTE_SAMPLES = 0
 
 
 def _warn_minute_unparsed(symbol: str, raw: dict) -> None:
@@ -243,6 +245,24 @@ def _warn_minute_unparsed(symbol: str, raw: dict) -> None:
     logger.warning(
         "TdxQuantLocal 分钟K %s 返回 %d 行但解析为 0 行(疑似返回结构漂移), 字段样本: %s",
         symbol, len(raw.get("Date") or ()), sample,
+    )
+
+
+def _warn_minute_out_of_window(
+    symbol: str, raw: dict, start_dt: datetime | None, end_dt: datetime,
+    unfiltered: list[dict],
+) -> None:
+    """count 模式按 end_time 向前取数, 客户端未下载该时段时会返回更早的分钟线;
+    窗口过滤后归零不代表源无数据, 而是该时段未下载。进程内限前 3 个标的。"""
+    global _OUT_OF_WINDOW_MINUTE_SAMPLES
+    if _OUT_OF_WINDOW_MINUTE_SAMPLES >= 3:
+        return
+    _OUT_OF_WINDOW_MINUTE_SAMPLES += 1
+    dts = [row["datetime"] for row in unfiltered]
+    logger.warning(
+        "TdxQuantLocal 分钟K %s 返回 %d 行但均不在请求窗口 %s~%s 内, "
+        "实际覆盖 %s~%s (客户端可能未下载该时段分钟线)",
+        symbol, len(raw.get("Date") or ()), start_dt, end_dt, min(dts), max(dts),
     )
 
 
@@ -597,8 +617,12 @@ class TdxQuantLocalProvider:
             for code in chunk:
                 raw = raw_map.get(code) or {}
                 parsed = _minute_rows(code, raw, start_time, end_dt)
-                if not parsed and raw.get("Date") and not _minute_rows(code, raw, None, None):
-                    _warn_minute_unparsed(code, raw)  # 去掉窗口过滤仍 0 行才是解析失败
+                if not parsed and raw.get("Date"):
+                    unfiltered = _minute_rows(code, raw, None, None)
+                    if not unfiltered:
+                        _warn_minute_unparsed(code, raw)  # 去掉窗口过滤仍 0 行才是解析失败
+                    else:
+                        _warn_minute_out_of_window(code, raw, start_time, end_dt, unfiltered)
                 rows.extend(parsed)
             part = pl.DataFrame(rows, schema=_MINUTE_SCHEMA)
             if parts and pending_rows + part.height > _MINUTE_OUTPUT_ROWS:

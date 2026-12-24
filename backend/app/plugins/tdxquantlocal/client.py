@@ -84,6 +84,7 @@ class TdxLocalClient:
             "params": {k: v for k, v in params.items() if v is not None},
         }
         try:
+            # logger.info(f"POST {self.base_url} {body}")
             resp = self._http.post("/", json=body)
             resp.raise_for_status()
         except (httpx.ConnectError, httpx.ConnectTimeout) as e:
@@ -94,6 +95,7 @@ class TdxLocalClient:
             raise TdxLocalError(f"{method} HTTP 请求失败: {e}") from e
         try:
             payload = resp.json()
+            # logger.info(f"{method} 响应: {payload}")
         except ValueError as e:
             raise TdxLocalError(f"{method} 返回非 JSON: {resp.text[:200]}") from e
         result = payload.get("result")
