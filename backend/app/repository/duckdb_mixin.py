@@ -182,8 +182,9 @@ class DuckDBMixin:
         return None
 
     def list_minute_dates(self, start: date, end: date, asset_type: str = "stock") -> list[date]:
-        """枚举 [start, end] 内存在的分钟K分区日 (目录名直读, 零 parquet 扫描)。
+        """枚举 [start, end] 内存在的分钟K分区日 (目录名 + part.parquet 存在性)。
 
+        仅含 part.parquet.temp 的临时分区目录不计入 — 临时分钟K不进入回测。
         分钟回测按交易日精确对日: 缺分区的日子由调用方显式跳过,
         不做"回退最近分区" (那是实盘策略的语义, 回放会串日)。
         """
@@ -199,7 +200,7 @@ class DuckDBMixin:
                 day = date.fromisoformat(entry.name[5:])
             except ValueError:
                 continue
-            if start <= day <= end:
+            if start <= day <= end and (entry / "part.parquet").is_file():
                 out.append(day)
         out.sort()
         return out

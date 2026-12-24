@@ -161,7 +161,7 @@ export function LightweightIntraday({ symbol, assetType, data, sessions: supplie
   ], [customIndicatorValues, customTime, showVolume, firstCustomPane, volumePanes, minuteVolume])
 
   return <div className={`w-full min-w-0 ${alignedLayout ? 'stock-chart-stack' : ''}`} data-testid="lightweight-intraday">
-    <div className={`flex min-h-10 flex-wrap items-center justify-between gap-2 border-b border-border/50 bg-elevated/20 px-3 py-1.5 ${alignedLayout || toolbarStart ? '' : 'xl:h-10 xl:flex-nowrap xl:py-0'} ${showLimitLines && !toolbarStart ? 'pr-10' : ''}`}>
+    <div className={`flex min-h-10 self-start flex-wrap items-center justify-between gap-2 border-b border-border/50 bg-elevated/20 px-3 py-1.5 ${alignedLayout || toolbarStart ? '' : 'xl:h-10 xl:flex-nowrap xl:py-0'} ${showLimitLines && !toolbarStart ? 'pr-10' : ''}`}>
       {toolbarStart ?? <span className="shrink-0 text-xs font-semibold text-foreground">{supplied && sessions.length > 1 ? '多日分时' : '分时走势'}
         <span className="ml-2 font-mono text-[10px] text-muted">{supplied ? `${sessions.length} 个交易日` : date}</span>
       </span>}
@@ -178,7 +178,7 @@ export function LightweightIntraday({ symbol, assetType, data, sessions: supplie
       </div>}
     </div>
     {indicatorControls}
-    <div className={`min-h-16 border-b border-border/50 px-3 py-2 font-mono text-[11px] tabular-nums ${alignedLayout || customMain.length ? '' : 'xl:h-16'}`}>
+    <div className={`min-h-16 self-start border-b border-border/50 px-3 py-2 font-mono text-[11px] tabular-nums ${alignedLayout || customMain.length ? '' : 'xl:h-16'}`}>
       <div className="flex min-h-5 flex-wrap items-center gap-x-3 gap-y-1">
         <span className="font-medium text-foreground">{sourceTimes
           ? `${point?.date} ${sourceTimes.join(' / ')}`

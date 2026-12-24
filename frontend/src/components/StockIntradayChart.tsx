@@ -88,7 +88,7 @@ export function StockIntradayChart({
   const Chart = customChart ? CustomIntraday : renderer === 'lightweight' ? LightweightIntraday : EChartsIntraday
   const chartHeight = renderer === 'lightweight' && !customChart && minute.data?.source === 'local_partial' ? Math.max(260, height - 32) : height
   const partialNotice = minute.data?.source === 'local_partial' ? (
-    <div className={`${customChart ? '' : 'mb-1'} flex flex-wrap items-center gap-2 rounded border border-warning/30 bg-warning/5 px-2 py-1 text-[10px] text-warning`}>
+    <div className={`${customChart ? '' : 'mb-1'} flex flex-wrap items-center gap-2 self-start rounded border border-warning/30 bg-warning/5 px-2 py-1 text-[10px] text-warning`}>
       <span>该日分钟数据不完整：{minute.data.covered_bars ?? minute.data.actual ?? minuteRows.length}/{minute.data.expected ?? 240} 根</span>
       {reviewingHistory ? <span>可在数据页补齐该交易日</span> : <button type="button" onClick={() => fetchMinute.mutate()} disabled={fetchMinute.isPending}
         className="ml-auto shrink-0 rounded border border-warning/40 px-1.5 py-0.5 hover:bg-warning/10 disabled:opacity-50">
@@ -96,7 +96,6 @@ export function StockIntradayChart({
       </button>}
     </div>
   ) : undefined
-
   useEffect(() => {
     setMinuteDismissed(false)
     onPriceHover?.(null)
@@ -107,7 +106,7 @@ export function StockIntradayChart({
   return (
     <div className={`${className ?? ''} ${alignedLayout ? 'stock-chart-stack' : ''}`} style={{ height: renderer === 'lightweight' && minuteRows.length > 0 ? undefined : height, minHeight: height, flexShrink: 0 }}>
       {minuteRows.length === 0 && toolbarStart && (
-        <div className="flex min-h-10 items-center border-b border-border/50 bg-elevated/20 px-3 py-1.5">{toolbarStart}</div>
+        <div className="flex min-h-10 self-start items-center border-b border-border/50 bg-elevated/20 px-3 py-1.5">{toolbarStart}</div>
       )}
       {minuteRows.length === 0 && <div className={alignedLayout ? `${toolbarStart ? 'stock-chart-body' : 'stock-chart-full-state'} h-full` : 'h-full'}>
       {minute.isLoading && <div className="text-xs text-muted py-2">分时加载中…</div>}
@@ -174,7 +173,7 @@ export function StockIntradayChart({
         <div className={alignedLayout ? 'stock-chart-stack' : undefined}>
           {!customChart && partialNotice}
           <Suspense fallback={<>
-            {toolbarStart && <div className="flex min-h-10 items-center border-b border-border/50 bg-elevated/20 px-3 py-1.5">{toolbarStart}</div>}
+            {toolbarStart && <div className="flex min-h-10 self-start items-center border-b border-border/50 bg-elevated/20 px-3 py-1.5">{toolbarStart}</div>}
             <div className="px-3 py-4 text-xs text-muted">正在加载图表…</div>
           </>}>
           <Chart

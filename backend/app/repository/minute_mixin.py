@@ -111,11 +111,19 @@ class MinuteQueryMixin:
             factors = root / ("adj_factor_etf" if asset_type == "etf" else "adj_factor")
             pending = self._pending_stock_minutes
             version = pending.version if asset_type == "stock" and pending and start <= pending.day <= end else None
+            snapshot_version = None
+            if asset_type == "stock":
+                try:
+                    from app.services import snapshot_minutes
+                    snapshot_version = snapshot_minutes.version_stamp(start, end)
+                except Exception:  # noqa: BLE001 — 版本戳是缓存键增强, 失败退化为无
+                    snapshot_version = None
             return (
                 str(root.resolve()),
                 minute_basis_is_raw(root),
                 parts,
                 version,
+                snapshot_version,
                 tuple(
                     stamp(path)
                     for path in sorted(factors.glob("*.parquet"))
@@ -151,6 +159,44 @@ class MinuteQueryMixin:
         path = self._minute_dir_for(asset_type) / f"date={trade_date.isoformat()}" / "part.parquet"
         return str(path) if path.exists() else None
 
+    def _snapshot_minute_enabled(self, asset_type: str) -> bool:
+        """快照累积临时分钟K仅 stock + raw 基准库可见 (与 pending 同语义)。"""
+        return asset_type == "stock" and minute_basis_is_raw(self.store.data_dir)
+
+    def _snapshot_minute_frame(self, trade_date: date, asset_type: str, symbol_filter: pl.Expr) -> pl.DataFrame:
+        """当日临时分钟K帧 (kline_minute/date=*/part.parquet.temp), 失败按无数据降级。"""
+        if not self._snapshot_minute_enabled(asset_type):
+            return pl.DataFrame()
+        try:
+            from app.services import snapshot_minutes
+            df = snapshot_minutes.frame_for(trade_date)
+            if df.is_empty():
+                return df
+            return df.filter(symbol_filter)
+        except Exception as exc:  # noqa: BLE001 — 临时数据是增强层, 读失败不影响正式路径
+            logger.warning("临时分钟K读取失败 (%s): %s", trade_date, exc)
+            return pl.DataFrame()
+
+    def _snapshot_minute_rows(
+        self, asset_type: str, symbols: list[str], start: date | None = None,
+        end: date | None = None, dates: list[date] | None = None,
+    ) -> pl.DataFrame:
+        """按 symbols 过滤的临时分钟K帧 (range/by_dates 路径用)。"""
+        if not self._snapshot_minute_enabled(asset_type) or not symbols:
+            return pl.DataFrame()
+        try:
+            from app.services import snapshot_minutes
+            if dates is not None:
+                df = snapshot_minutes.frame_for_days(dates)
+            else:
+                df = snapshot_minutes.frame_for_range(start, end)
+            if df.is_empty():
+                return df
+            return df.filter(pl.col("symbol").is_in(symbols))
+        except Exception as exc:  # noqa: BLE001 — 同上, 降级为空
+            logger.warning("临时分钟K范围读取失败: %s", exc)
+            return pl.DataFrame()
+
     def get_minute(
         self,
         symbol: str,
@@ -185,17 +231,27 @@ class MinuteQueryMixin:
         try:
             pending = self._pending_minutes_in_range(asset_type, trade_date, trade_date)
             part = self._minute_partition_path(asset_type, trade_date)
-            source = part if part is not None else self._minute_glob_for(asset_type)
+            temp = self._snapshot_minute_frame(trade_date, asset_type, symbol_filter)
             predicate = symbol_filter & (pl.col("datetime").dt.date() == trade_date)
-            if part is None and not pending.is_empty() and not any(
+            pending_df = pending.filter(predicate) if not pending.is_empty() else pending
+            has_real_files = part is not None or any(
                 not is_appledouble(path)
                 for path in self._minute_dir_for(asset_type).rglob("*.parquet")
-            ):
-                return self._maybe_adjust_minute(pending.filter(predicate).sort(sort_cols), asset_type)
-            df = guarded_collect(pl.scan_parquet(source, glob=part is None).filter(predicate).sort(sort_cols))
-            if not pending.is_empty():
-                df = merge_minute_rows(df, pending.filter(predicate)).sort(sort_cols)
-            return self._maybe_adjust_minute(df, asset_type)
+            )
+            if not has_real_files:
+                # 无正式分区可扫: 仅临时+pending 内存合并, 正式优先语义由
+                # merge_minute_rows(existing=temp, incoming=pending) 保证。
+                df = merge_minute_rows(temp, pending_df)
+            else:
+                source = part if part is not None else self._minute_glob_for(asset_type)
+                df = guarded_collect(pl.scan_parquet(source, glob=part is None).filter(predicate).sort(sort_cols))
+                if not temp.is_empty():
+                    df = merge_minute_rows(temp, df)
+                if not pending_df.is_empty():
+                    df = merge_minute_rows(df, pending_df)
+            if df.is_empty():
+                return self._maybe_adjust_minute(df, asset_type)
+            return self._maybe_adjust_minute(df.sort(sort_cols), asset_type)
         except Exception as e:  # noqa: BLE001 — 记录读取或投影错误，保留原有降级语义
             logger.warning("分钟K查询失败: %s", e)
             return pl.DataFrame()
@@ -218,7 +274,8 @@ class MinuteQueryMixin:
             pending = self._pending_minutes_in_range(asset_type, start, end)
             parts = self._date_partition_files(self._minute_dir_for(asset_type), start, end)
             if parts == []:
-                return self._with_pending_minute_bars(pl.DataFrame(), pending, symbols, asset_type)
+                temp = self._snapshot_minute_rows(asset_type, symbols, start=start, end=end)
+                return self._with_pending_minute_bars(pl.DataFrame(), pending, symbols, asset_type, temp=temp)
             if parts is not None:
                 lf = pl.scan_parquet(parts, glob=False)
             else:
@@ -235,7 +292,8 @@ class MinuteQueryMixin:
                 .sort(["symbol", "datetime"]),
                 streaming=True,
             )
-            return self._with_pending_minute_bars(df, pending, symbols, asset_type)
+            temp = self._snapshot_minute_rows(asset_type, symbols, start=start, end=end)
+            return self._with_pending_minute_bars(df, pending, symbols, asset_type, temp=temp)
         except Exception as e:  # noqa: BLE001 — 记录读取或投影错误，保留原有降级语义
             logger.warning("分钟K范围查询失败: %s", e)
             return pl.DataFrame()
@@ -261,9 +319,13 @@ class MinuteQueryMixin:
         live = self._pending_stock_minutes
         if asset_type == "stock" and live is not None and live.day in dates:
             pending = self.get_pending_stock_minutes(live.day)
-        return self._with_pending_minute_bars(df, pending, symbols, asset_type)
+        temp = self._snapshot_minute_rows(asset_type, symbols, dates=dates)
+        return self._with_pending_minute_bars(df, pending, symbols, asset_type, temp=temp)
 
-    def _with_pending_minute_bars(self, df, pending, symbols, asset_type) -> pl.DataFrame:
+    def _with_pending_minute_bars(self, df, pending, symbols, asset_type, temp: pl.DataFrame | None = None) -> pl.DataFrame:
+        if temp is not None and not temp.is_empty():
+            # 正式分区之上叠加顺序: 临时K垫底 (正式K按键优先), pending 最新居首
+            df = merge_minute_rows(temp, df)
         if not pending.is_empty():
             live = pending.filter(pl.col("symbol").is_in(symbols))
             if not live.is_empty():

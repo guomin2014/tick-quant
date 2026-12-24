@@ -924,6 +924,7 @@ def _write_minute_partition(
         return 0
     df = df.with_columns(pl.col("datetime").dt.date().alias("_trade_date"))
     written = 0
+    synced_days: dict[date, set[str]] = {}
     for day_df in df.partition_by("_trade_date"):
         out = minute_dir / f"date={day_df['_trade_date'][0]}" / "part.parquet"
         received = incoming = day_df.drop("_trade_date")
@@ -953,12 +954,21 @@ def _write_minute_partition(
         out.parent.mkdir(parents=True, exist_ok=True)
         _atomic_write_parquet(merged, out)
         watchdog.minute_partition_committed()
+        day_value = day_df["_trade_date"][0]
+        synced_days.setdefault(day_value, set()).update(day_df["symbol"].cast(pl.Utf8).unique().to_list())
         if audit is not None:
             if include_buffer:
                 # 盘中缓存在本地已可见，不算本轮返回或新增。
                 existing = pl.concat([existing, buffered], how="diagonal_relaxed") if existing is not None else buffered
             audit.record(out, received, existing)
         written += incoming.height if missing_only else received.n_unique(subset=keys)
+    if synced_days and Path(minute_dir).name == "kline_minute":
+        # 正式分钟K已覆盖的 (日期, 标的) 从快照累积临时库移除, 未同步部分保留
+        try:
+            from app.services import snapshot_minutes
+            snapshot_minutes.discard_synced(synced_days)
+        except Exception as exc:  # noqa: BLE001 — 清理失败不阻断正式落盘
+            logger.warning("临时分钟K剔除失败: %s", exc)
     return written
 
 

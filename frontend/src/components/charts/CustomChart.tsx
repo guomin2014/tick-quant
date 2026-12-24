@@ -111,7 +111,7 @@ function IndicatorControls({ state, symbol, view, rows, notice, evalTimeframe, p
   useEffect(() => setEditor(null), [symbol, view])
   const messages = [...(state.result?.errors.map(e => `${e.name}：${e.message}`) ?? []), ...(state.result?.warnings ?? [])]
   return <>
-    <div className="flex min-h-10 min-w-0 flex-wrap content-center items-center gap-1 border-b border-border/50 px-2 py-1 text-xs sm:text-[11px]">
+    <div className="flex min-h-10 min-w-0 self-start flex-wrap content-center items-center gap-1 border-b border-border/50 px-2 py-1 text-xs sm:text-[11px]">
       <button type="button" aria-label={`${view === 'daily' ? '日K' : '分时'}自定义指标`}
         title={`${view === 'daily' ? '日K' : '分时'}自定义指标`}
         disabled={!state.library.data || savingVisibility} onClick={() => setEditor({})}

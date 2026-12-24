@@ -1006,11 +1006,19 @@ def _add_to_watchlist(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
 # 全部后台执行、单飞去重, 工具立即返回, 进度用 get_sync_status 轮询。
 # ----------------------------------------------------------------
 def _partition_dates(data_dir: Path, subdir: str) -> list[str]:
-    """date=YYYY-MM-DD 分区目录扫描 — 与 /api/data/status 同款轻量口径, 不读 parquet。"""
+    """date=YYYY-MM-DD 分区目录扫描 — 与 /api/data/status 同款轻量口径。
+
+    要求 part.parquet 存在: 仅含 part.parquet.temp 的临时分钟K目录
+    不算正式分区 (kline_minute/date=*/part.parquet.temp 约定)。
+    """
     root = data_dir / subdir
     if not root.exists():
         return []
-    dates = [d.name[5:] for d in root.iterdir() if d.is_dir() and d.name.startswith("date=")]
+    dates = [
+        d.name[5:]
+        for d in root.iterdir()
+        if d.is_dir() and d.name.startswith("date=") and (d / "part.parquet").is_file()
+    ]
     return sorted(dates)
 
 

@@ -424,6 +424,11 @@ class QuoteService:
                 self._fetch_lock.release()
         else:
             logger.warning("行情服务停止时取数仍在执行，等待该轮结束后落盘")
+        try:
+            from app.services import snapshot_minutes
+            snapshot_minutes.flush_now()
+        except Exception:  # noqa: BLE001 — 停止路径不因临时分钟K失败而中断
+            pass
         self._etf_history_cache = None
         self._index_history_cache = None
         # 此处不持久化关闭: lifespan shutdown (容器停止/重启) 也调用 stop,
@@ -526,6 +531,11 @@ class QuoteService:
         self._repo = repo
         self._etf_history_cache = None
         self._index_history_cache = None
+        try:
+            from app.services import snapshot_minutes
+            snapshot_minutes.configure(repo.store.data_dir)
+        except Exception:  # noqa: BLE001 — 临时分钟K是增强路径, 配置失败不阻断行情
+            pass
 
     def set_app_state(self, app_state) -> None:
         """注入 FastAPI app.state, 用于获取 strategy_monitor 等单例。"""
@@ -984,6 +994,7 @@ class QuoteService:
                     now_ts=now_ts,
                     replace_index_cache=replace_index_cache,
                     final_boundary_ms=final_boundary_ms,
+                    demand_symbols=set().union(*demand.values()),
                     **({"partial_assets": partial_assets} if partial_assets else {}),
                 )
             logger.warning("所选实时数据源不可用或未声明 realtime，保留已有行情")
@@ -1118,6 +1129,7 @@ class QuoteService:
             return None
         return self._process_full_market_records(
             records, t0=t0, now_ts=now_ts, final_boundary_ms=final_boundary_ms,
+            demand_symbols=set().union(*demand.values()),
             **({"partial_assets": partial_assets} if partial_assets else {}),
             **({"replace_index_cache": False} if not replace_index_cache else {}),
         )
@@ -1131,6 +1143,7 @@ class QuoteService:
         replace_index_cache: bool = True,
         final_boundary_ms: int | None = None,
         partial_assets: set[str] | None = None,
+        demand_symbols: set[str] | None = None,
     ) -> tuple[pl.DataFrame, pl.DataFrame | None, pl.DataFrame] | None:
         """把全市场 records 更新到内存，定时发布日 K 和 enriched。
 
@@ -1174,6 +1187,13 @@ class QuoteService:
 
         fetch_ms = (time.perf_counter() - t0) * 1000
         fetched_at = time.time() * 1000
+
+        # 快照累积临时分钟K: demand 命中的股票按分钟聚合落盘
+        # (kline_minute/date=*/part.parquet.temp), 正式分钟K同步后按标的让位;
+        # 只取 stock_records, 指数/ETF 不进入分钟库。
+        if demand_symbols:
+            from app.services import snapshot_minutes
+            snapshot_minutes.record_batch(stock_records, demand_symbols, int(fetched_at))
 
         # ---- 更新元信息 ----
         with self._lock:
