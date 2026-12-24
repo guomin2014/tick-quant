@@ -159,6 +159,16 @@ def _ms_of_date(d: date) -> int:
     return (calendar.timegm(d.timetuple()) - 28_800) * 1000
 
 
+def _ms_of_iso_date(value: str | None) -> int | None:
+    """ISO 日期字符串 → date_ms 入参; 空/非法返回 None (由服务端取默认日)。"""
+    if not value:
+        return None
+    try:
+        return _ms_of_date(date.fromisoformat(value))
+    except ValueError:
+        return None
+
+
 def _iso_of_ms(value) -> str | None:
     """扶摇 *ms → ISO 日期字符串(项目财务表 period_end/announce_date 的存储口径)。"""
     d = _date_of_ms(value)
@@ -265,12 +275,13 @@ def _dump_date_range(path: Path) -> tuple[date | None, date | None]:
     return row["dmin"][0], row["dmax"][0]
 
 
-def _map_snapshot_row(row: dict, fetched_ms: int, *, volume_to_hand: bool = True) -> dict | None:
+def _map_snapshot_row(row: dict, fetched_ms: int) -> dict | None:
     """扶摇快照行 → 内部 realtime record。字段缺失时按依赖推导, 不伪造数据。
 
     实测字段(2026-08): high_price / low_price / prev_price;
     官方文档示例: highest_price / lowest_price / prev_close_price。两者都取。
-    volume_to_hand: A 股快照 volume 为股 → 手; 指数快照无此口径, 直接透传。
+    volume: A 股与指数快照同为股 → 统一 floor(股/100) 转手 (2026-12-24 实测
+    指数快照 volume 与 A 股快照同口径, 透传会放大 100 倍)。
     """
     symbol = row.get("thscode")
     if not symbol:
@@ -299,7 +310,7 @@ def _map_snapshot_row(row: dict, fetched_ms: int, *, volume_to_hand: bool = True
         "open": _to_float(row.get("open_price")),
         "high": _to_float(_first(row, "high_price", "highest_price")),
         "low": _to_float(_first(row, "low_price", "lowest_price")),
-        "volume": math.floor(volume / 100.0) if (volume is not None and volume_to_hand) else volume,
+        "volume": math.floor(volume / 100.0) if volume is not None else None,
         "amount": _to_float(row.get("turnover")),
         "change_pct": change_pct,
         "change_amount": change_amount,
@@ -461,7 +472,7 @@ class FuyaoProvider:
         fetched_ms = server_ts or int(time.time() * 1000)
         records = []
         for row in rows:
-            rec = _map_snapshot_row(row, fetched_ms, volume_to_hand=False)
+            rec = _map_snapshot_row(row, fetched_ms)
             if rec is not None:
                 records.append(rec)
         logger.info("扶摇指数行情拉取完成: %d 条(请求 %d 只)", len(records), len(wanted))
@@ -1113,6 +1124,26 @@ class FuyaoProvider:
         由 services.auction_benchmark 统一做按日缓存/收益enrich/交易日回退。
         """
         return self._get_client().short_term_benchmark(date)
+
+    def limit_up_pool(self, date: str | None = None) -> dict:
+        """涨停股票池 (封单额/开板次数/首封时间/连板数/涨停原因)。
+
+        非路由数据集, 由 services.limit_pool 统一做按日缓存/交易日回退,
+        供连板梯队端点做封单兜底与字段透传。返回原始 data 容器。
+        """
+        return self._get_client().limit_pool("up", _ms_of_iso_date(date))
+
+    def limit_down_pool(self, date: str | None = None) -> dict:
+        """跌停股票池 (首末跌停时间/换手率, 无封单字段)。同上非路由。"""
+        return self._get_client().limit_pool("down", _ms_of_iso_date(date))
+
+    def limit_break_pool(self, date: str | None = None) -> dict:
+        """涨停炸板股票池 (开板次数/首末封板时间)。同上非路由。"""
+        return self._get_client().limit_pool("break", _ms_of_iso_date(date))
+
+    def limit_up_ladder(self) -> dict:
+        """连板天梯: 近 30 个交易日连板梯队矩阵。非路由, services.limit_pool 缓存。"""
+        return self._get_client().limit_up_ladder()
 
     def _derive_bps(self, symbols: list[str]) -> dict[str, float]:
         """估值快照 pb_mrq 与行情快照最新价同源同刻 → bps = price / pb_mrq。
