@@ -677,6 +677,8 @@ async def execute_and_record_pull(
             updated.pull.last_run = datetime.now(UTC).isoformat()
             updated.pull.last_status = status
             updated.pull.last_message = message[:200]
+            if status == "success":
+                updated.pull.last_success_at = datetime.now(UTC).isoformat()
             if status != "skipped":
                 updated.pull.last_rows = n
             await run_ext_data_io(
@@ -864,6 +866,27 @@ def _can_run_interval_pull(now: datetime, pull: PullConfig) -> bool:
     if _in_time_window(pull.time_window_start, pull.time_window_end, now):
         return True
     return (not pull.schedule_trading_only or now.weekday() < 5) and _full_pull_due(pull, now)
+
+
+def _success_due_at(pull: PullConfig, interval: float) -> datetime | None:
+    """距上次成功拉取满 interval 的时刻 (UTC); 从未成功返回 None (立即可拉)。
+
+    last_success_at 为 None 的老配置回退 last_run + last_status=="success" —
+    部署后无需迁移即可享受「重启不重复全量」。partial/error/skipped 均不算成功,
+    对应轮的 last_run 不会被当作成功时间。
+    """
+    raw = getattr(pull, "last_success_at", None)
+    if not raw and getattr(pull, "last_status", None) == "success":
+        raw = getattr(pull, "last_run", None)
+    if not raw:
+        return None
+    try:
+        dt = datetime.fromisoformat(str(raw))
+    except (TypeError, ValueError):
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=UTC)
+    return dt.astimezone(UTC) + timedelta(seconds=interval)
 
 
 def _ran_at_or_after(pull: PullConfig, target: datetime) -> bool:
@@ -1193,6 +1216,22 @@ class PullScheduler:
                     checked_at = cn_now()
                     if checked_at.date() != now.date() or not _can_run_interval_pull(checked_at, pull):
                         continue
+
+                interval = _interval_seconds(pull)
+                # 距上次成功未满间隔 (典型: --reload 重启 / 重新启用) 则跳过本轮,
+                # 预约到 last_success+interval 再拉, 避免每次重启都全量重拉。
+                due_at = _success_due_at(pull, interval)
+                now = cn_now()
+                if due_at is not None and due_at > now:
+                    nxt_iso = due_at.astimezone(UTC).isoformat()
+                    if pull.next_run != nxt_iso:
+                        pull.next_run = nxt_iso
+                        await run_ext_data_io(store.upsert, fresh, keep_strategy_cache=True)
+                    await self._sleep_interval_reloading(
+                        config.id, store,
+                        max(1.0, min((due_at - now).total_seconds(), interval)),
+                    )
+                    continue
 
                 # 先执行一次 (启用即拉取, 让用户立刻看到生效)
                 await self._execute_pull(fresh, store)

@@ -1362,6 +1362,7 @@ def configure_pull(request: Request, config_id: str, body: PullConfigReq):
         last_status=old_pull.last_status if old_pull else None,
         last_message=old_pull.last_message if old_pull else None,
         last_rows=old_pull.last_rows if old_pull else None,
+        last_success_at=old_pull.last_success_at if old_pull else None,
     )
     store.upsert(config)
 

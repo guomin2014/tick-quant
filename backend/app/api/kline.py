@@ -1756,14 +1756,25 @@ async def trigger_minute_sync(
 async def sync_minute_single(request: Request, body: dict):
     """手动拉取单只股票的分钟K并落库 (口径随基准标记: 未迁移=前复权, 已迁移=原始)。
 
-    body: { "symbol": "000001.SZ" }
+    body: { "symbol": "000001.SZ", "trade_date": "2026-11-05"? }
     用于个股分时图"获取数据"按钮: 本地无数据时单独拉取并持久化。
+    trade_date 指定北京时间单日窗口 (策略复盘历史回看), 缺省拉最近 days 天。
     """
     from app.services.preferences import get_minute_sync_days
 
     symbol = body.get("symbol", "").strip()
     if not symbol:
         raise HTTPException(status_code=400, detail="symbol 不能为空")
+
+    target_date = None
+    trade_date_raw = body.get("trade_date")
+    if trade_date_raw is not None:
+        try:
+            target_date = date.fromisoformat(str(trade_date_raw))
+        except ValueError:
+            raise HTTPException(status_code=400, detail="trade_date 必须是 YYYY-MM-DD") from None
+        if target_date.isoformat() != str(trade_date_raw) or target_date > cn_today():
+            raise HTTPException(status_code=400, detail="trade_date 必须是 YYYY-MM-DD 且不能晚于今天")
 
     requested_days = body.get("days")
     if requested_days is not None:
@@ -1789,7 +1800,8 @@ async def sync_minute_single(request: Request, body: dict):
 
     qs = getattr(request.app.state, "quote_service", None)
     written = await anyio.to_thread.run_sync(lambda: sync_history(
-        repo, capset, symbol, asset_type, days, on_updated=qs.notify_data_updated if qs else None,
+        repo, capset, symbol, asset_type, days, target_date=target_date,
+        on_updated=qs.notify_data_updated if qs else None,
     ))
 
     # 刷新视图

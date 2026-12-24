@@ -269,6 +269,24 @@ def test_iter_minute_window_filter():
     assert df.row(0, named=True)["datetime"] == datetime(2026, 12, 23, 10, 0)
 
 
+def test_iter_minute_out_of_window_logs_diagnostic(caplog):
+    """返回非空但全部落在请求窗口外 (客户端未下载该时段) → 警告日志含实际覆盖范围。"""
+    lp._OUT_OF_WINDOW_MINUTE_SAMPLES = 0
+    fake = _FakeClient()
+    fake.kline[("1m", "600519.SH")] = _minute_raw(
+        ["20261014", "20261015"], ["093100", "150000"], [10.0, 10.5],
+    )
+    p = _provider(fake)
+    with caplog.at_level("WARNING", logger="app.plugins.tdxquantlocal.provider"):
+        df = p.get_minute(["600519.SH"],
+                          datetime(2026, 11, 27, 9, 25), datetime(2026, 11, 27, 15, 5))
+    assert df.is_empty()
+    assert any(
+        "均不在请求窗口" in r.message and "2026-10-14" in r.message and "2026-10-15" in r.message
+        for r in caplog.records
+    )
+
+
 def test_get_minute_non_1m_freq_empty():
     fake = _FakeClient()
     p = _provider(fake)

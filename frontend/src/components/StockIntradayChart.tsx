@@ -65,14 +65,20 @@ export function StockIntradayChart({
     refetchInterval: historical ? false : minuteRefetchInterval(refetchIntervalMs),
   })
 
+  const onMinuteSynced = () => {
+    qc.invalidateQueries({ queryKey: ['kline-minute', symbol] })
+    qc.invalidateQueries({ queryKey: QK.klineMinute(symbol, date ?? '') })
+    qc.resetQueries({ queryKey: QK.minuteBatch() })
+    setMinuteDismissed(false)
+  }
   const fetchMinute = useMutation({
     mutationFn: () => api.syncMinuteSingle(symbol),
-    onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ['kline-minute', symbol] })
-      qc.invalidateQueries({ queryKey: QK.klineMinute(symbol, date ?? '') })
-      qc.resetQueries({ queryKey: QK.minuteBatch() })
-      setMinuteDismissed(false)
-    },
+    onSuccess: onMinuteSynced,
+  })
+  // 策略复盘历史回看: 拉取当前显示交易日的分钟K (按日窗口, 不受最近N天限制)
+  const fetchMinuteDay = useMutation({
+    mutationFn: () => api.syncMinuteSingle(symbol, undefined, date ?? undefined),
+    onSuccess: onMinuteSynced,
   })
 
   const minuteRows: MinuteKlineRow[] = useMemo(
@@ -115,8 +121,14 @@ export function StockIntradayChart({
           {reviewingHistory ? (
             <div className="flex h-full flex-col items-center justify-center gap-2 text-xs text-secondary">
               <span>{date} {minute.isError ? '分时加载失败' : '暂无分时数据'}</span>
-              <button type="button" className="rounded-btn px-2 py-1 text-accent hover:bg-elevated"
-                disabled={minute.isFetching} onClick={() => void minute.refetch()}>重新加载</button>
+              <div className="flex items-center gap-2">
+                <button type="button" className="rounded-btn px-2 py-1 text-accent hover:bg-elevated"
+                  disabled={minute.isFetching} onClick={() => void minute.refetch()}>重新加载</button>
+                {!isIndex && <button type="button" className="rounded-btn px-2 py-1 text-accent hover:bg-elevated"
+                  disabled={fetchMinuteDay.isPending} onClick={() => fetchMinuteDay.mutate()}>
+                  {fetchMinuteDay.isPending ? '获取中…' : '重新获取'}
+                </button>}
+              </div>
             </div>
           ) : fetchMinute.isPending ? (
             <div className="flex items-center justify-center h-full gap-2 text-xs text-accent">

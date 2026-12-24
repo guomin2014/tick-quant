@@ -16,20 +16,25 @@ _work = SharedWork("minute.pull", max_pending=8192, max_entries=8192,
 _sync_work = SharedWork("minute.sync", max_pending=32, max_entries=128)
 
 
-def sync_history(repo, capset, symbol: str, asset_type: str, days: int, *, on_updated=None) -> int:
-    """跨窗口复用单标的历史补齐，执行体遵守共享容量和流式落盘契约。"""
+def sync_history(repo, capset, symbol: str, asset_type: str, days: int, *,
+                 target_date=None, on_updated=None) -> int:
+    """跨窗口复用单标的历史补齐，执行体遵守共享容量和流式落盘契约。
+
+    target_date 指定北京时间单日窗口 (复盘回看等场景), 此时 days 参数不生效。
+    """
     from app.market_time import cn_today
     from app.services.heavy_job_limiter import shared_heavy_job_limiter
 
     source = kline_sync.minute_source_stamp()
     key = (str(repo.store.data_dir.resolve()), capset, asset_type, symbol, days, cn_today(),
-           source, minute_adjust.minute_basis_is_raw(repo.store.data_dir))
+           source, minute_adjust.minute_basis_is_raw(repo.store.data_dir), target_date)
 
     def run():
         with shared_heavy_job_limiter.slot("normal", timeout=30):
             try:
                 return kline_sync.sync_and_persist_minute(
                     [symbol], repo, capset, days=days, force_full_days=True, asset_type=asset_type,
+                    date_range=(target_date, target_date) if target_date is not None else None,
                     expected_source=source,
                 )
             finally:

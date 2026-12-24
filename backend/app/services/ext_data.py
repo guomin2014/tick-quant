@@ -191,7 +191,7 @@ class PullConfig:
     __slots__ = (
         "url", "collector", "collector_params", "method", "headers", "body", "response_path",
         "field_map", "schedule_minutes", "schedule_seconds", "enabled",
-        "last_run", "last_status", "last_message", "last_rows",
+        "last_run", "last_status", "last_message", "last_rows", "last_success_at",
         "next_run", "time_window_start", "time_window_end", "date_param",
         "date_format", "time_field", "auth", "timeout_seconds",
         "page_param", "page_size_param", "page_size", "page_start", "max_pages",
@@ -214,6 +214,7 @@ class PullConfig:
         last_status: str | None = None,
         last_message: str | None = None,
         last_rows: int | None = None,
+        last_success_at: str | None = None,
         next_run: str | None = None,
         time_window_start: str | None = None,
         time_window_end: str | None = None,
@@ -267,6 +268,9 @@ class PullConfig:
         self.last_status = last_status      # "success" | "error"
         self.last_message = last_message
         self.last_rows = last_rows
+        # 最近一次成功拉取时刻 (UTC ISO): 仅 status=="success" 写入, partial/error/
+        # skipped 不刷新。间隔制调度据此做「重启不重复全量」判断
+        self.last_success_at = last_success_at
         self.next_run = next_run            # 下次预计运行 (ISO, 调度器写入)
         self.time_window_start = time_window_start  # 每日拉取窗口起始 "HH:MM", None=不限
         self.time_window_end = time_window_end      # 每日拉取窗口结束 "HH:MM", None=不限
@@ -370,6 +374,7 @@ class PullConfig:
             "last_status": self.last_status,
             "last_message": self.last_message,
             "last_rows": self.last_rows,
+            "last_success_at": self.last_success_at,
             "next_run": self.next_run,
             "time_window_start": self.time_window_start,
             "time_window_end": self.time_window_end,
@@ -413,6 +418,7 @@ class PullConfig:
             last_status=d.get("last_status"),
             last_message=d.get("last_message"),
             last_rows=d.get("last_rows"),
+            last_success_at=d.get("last_success_at"),
             next_run=d.get("next_run"),
             time_window_start=d.get("time_window_start"),
             time_window_end=d.get("time_window_end"),

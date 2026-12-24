@@ -108,6 +108,7 @@ def test_sync_minute_single_uses_requested_days(monkeypatch):
     assert result["rows"] == 2400
     sync.assert_called_once_with(
         ["600000.SH"], repo, capset, days=10, force_full_days=True, asset_type="stock",
+        date_range=None,
         expected_source=kline_api.kline_sync.minute_source_stamp(),
     )
     refresh.assert_called_once_with(repo, "kline_minute")
@@ -118,4 +119,41 @@ def test_sync_minute_single_rejects_invalid_days():
         asyncio.run(kline_api.sync_minute_single(
             _request(),
             {"symbol": "600000.SH", "days": 0},
+        ))
+
+
+def test_sync_minute_single_with_trade_date_targets_single_day(monkeypatch):
+    repo = MagicMock()
+    repo.resolve_asset_type.return_value = "stock"
+    capset = MagicMock()
+    monkeypatch.setattr(kline_api, "cn_today", lambda: date(2026, 11, 10))
+    monkeypatch.setattr(kline_api, "_minute_allowed", lambda _: True)
+    sync = MagicMock(return_value=240)
+    monkeypatch.setattr("app.services.minute_shared_pull.sync_history", sync)
+    monkeypatch.setattr("app.jobs.daily_pipeline._refresh_single_view", MagicMock())
+
+    result = asyncio.run(kline_api.sync_minute_single(
+        _request(repo, capset),
+        {"symbol": "600000.SH", "trade_date": "2026-11-05"},
+    ))
+
+    assert result["rows"] == 240
+    assert sync.call_args.kwargs["target_date"] == date(2026, 11, 5)
+
+
+@pytest.mark.parametrize("trade_date", ["2026-13-01", "2026/11/05", "not-a-date"])
+def test_sync_minute_single_rejects_invalid_trade_date(trade_date):
+    with pytest.raises(HTTPException, match="trade_date"):
+        asyncio.run(kline_api.sync_minute_single(
+            _request(),
+            {"symbol": "600000.SH", "trade_date": trade_date},
+        ))
+
+
+def test_sync_minute_single_rejects_future_trade_date(monkeypatch):
+    monkeypatch.setattr(kline_api, "cn_today", lambda: date(2026, 11, 10))
+    with pytest.raises(HTTPException, match="不能晚于今天"):
+        asyncio.run(kline_api.sync_minute_single(
+            _request(),
+            {"symbol": "600000.SH", "trade_date": "2026-11-11"},
         ))

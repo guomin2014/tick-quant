@@ -7,7 +7,7 @@ schedule_seconds 优先于 schedule_minutes (秒级拉取, 如集合竞价 30s �
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
@@ -270,6 +270,89 @@ async def test_interval_loop_pulls_every_30_seconds(monkeypatch):
     assert 30 <= gap <= 32, f"秒级间隔未生效: 实际间隔 {gap}s (期望 ~31s, 分钟制会是 ~61s)"
     # 状态已写回
     assert cfg.pull.last_status == "success" and cfg.pull.last_rows == 5
+
+
+# ── 调度循环: 重启去重 — 距上次成功未满间隔跳过本轮 ────────────────
+
+
+def test_success_due_at_cases():
+    pull = PullConfig(url="https://x", schedule_minutes=1440)
+    assert ext_pull._success_due_at(pull, 1440 * 60) is None                # 从未成功
+    pull.last_status = "error"
+    pull.last_run = "2026-12-24T10:00:00+00:00"
+    assert ext_pull._success_due_at(pull, 1440 * 60) is None                # 失败不算成功
+    pull.last_status = "success"
+    assert ext_pull._success_due_at(pull, 1440 * 60) == datetime(
+        2026, 12, 25, 10, 0, tzinfo=UTC)                                    # 老配置回退 last_run
+    pull.last_success_at = "2026-12-24T12:00:00+00:00"
+    assert ext_pull._success_due_at(pull, 1440 * 60) == datetime(
+        2026, 12, 25, 12, 0, tzinfo=UTC)                                    # 新字段优先
+    pull.last_success_at = "garbage"
+    assert ext_pull._success_due_at(pull, 1440 * 60) is None                # 脏值按未成功
+
+
+async def test_interval_loop_skips_pull_within_success_interval(monkeypatch, tmp_path):
+    """老配置 (仅 last_run+last_status=success) 重启后距上次成功 < 间隔 → 不拉取。"""
+    interval = 1440 * 60
+    now = datetime(2026, 12, 24, 20, 0, tzinfo=CN_TZ)
+    last_run = (now - timedelta(hours=1)).astimezone(UTC).isoformat()
+    cfg = ExtConfig(id="c1", label="t", mode="timeseries", fields=[], pull=PullConfig(
+        url="https://x", enabled=True, schedule_minutes=1440,
+        last_run=last_run, last_status="success",
+    ))
+    store = _FakeStore(cfg)
+    pulls, sleeps = [], []
+    scheduler = ext_pull.PullScheduler()
+    scheduler._running = True
+    scheduler._data_dir = tmp_path
+    monkeypatch.setattr(ext_pull, "cn_now", lambda: now)
+    monkeypatch.setattr(ext_pull, "ExtConfigStore", lambda _dir: store)
+
+    async def fetch(config, _store):
+        pulls.append(now)
+        config.pull.enabled = False
+
+    async def wait(_cid, _store, seconds):
+        sleeps.append(seconds)
+        scheduler._running = False  # 睡完一轮即退出, 验证本轮未拉取
+
+    monkeypatch.setattr(scheduler, "_execute_pull", fetch)
+    monkeypatch.setattr(scheduler, "_sleep_interval_reloading", wait)
+    await scheduler._run_loop(cfg)
+
+    assert pulls == []
+    expected_due = datetime.fromisoformat(last_run) + timedelta(seconds=interval)
+    assert datetime.fromisoformat(cfg.pull.next_run) == expected_due
+    assert sleeps == [pytest.approx((expected_due - now).total_seconds())]
+
+
+async def test_interval_loop_pulls_when_success_interval_elapsed(monkeypatch, tmp_path):
+    """距上次成功 ≥ 间隔 → 照常全量拉取。"""
+    now = datetime(2026, 12, 24, 20, 0, tzinfo=CN_TZ)
+    stale = (now - timedelta(hours=25)).astimezone(UTC).isoformat()
+    cfg = ExtConfig(id="c1", label="t", mode="timeseries", fields=[], pull=PullConfig(
+        url="https://x", enabled=True, schedule_minutes=1440,
+        last_success_at=stale, last_status="success",
+    ))
+    store = _FakeStore(cfg)
+    pulls = []
+    scheduler = ext_pull.PullScheduler()
+    scheduler._running = True
+    scheduler._data_dir = tmp_path
+    monkeypatch.setattr(ext_pull, "cn_now", lambda: now)
+    monkeypatch.setattr(ext_pull, "ExtConfigStore", lambda _dir: store)
+
+    async def fetch(config, _store):
+        pulls.append(now)
+        config.pull.enabled = False
+
+    async def wait(_cid, _store, _seconds):
+        scheduler._running = False
+
+    monkeypatch.setattr(scheduler, "_execute_pull", fetch)
+    monkeypatch.setattr(scheduler, "_sleep_interval_reloading", wait)
+    await scheduler._run_loop(cfg)
+    assert pulls == [now]
 
 
 # ── API: PUT 透传与回读、旧包字段缺失兼容 ──────────────────────────

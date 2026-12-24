@@ -3998,10 +3998,14 @@ export const api = {
       body: JSON.stringify({ start_date: startDate, end_date: endDate }),
       quiet: true,
     }),
-  syncMinuteSingle: (symbol: string, days?: number) =>
+  syncMinuteSingle: (symbol: string, days?: number, tradeDate?: string) =>
     request<{ status: string; symbol: string; rows: number }>('/api/kline/sync_minute_single', {
       method: 'POST',
-      body: JSON.stringify({ symbol, ...(days != null ? { days } : {}) }),
+      body: JSON.stringify({
+        symbol,
+        ...(days != null ? { days } : {}),
+        ...(tradeDate ? { trade_date: tradeDate } : {}),
+      }),
     }),
   reloadMinuteDay: (date: string, symbols: string[]) =>
     request<{ status: string; job_id: string }>('/api/kline/reload_minute_day', {
