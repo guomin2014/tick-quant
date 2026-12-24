@@ -1,0 +1,20 @@
+# TdxQuant (TdxLocal) — 通达信客户端本地 HTTP 数据源插件
+# 纯 HTTP REST 源, 无额外依赖 (runtime: none), 无需 API Key。
+# 服务地址可在设置页配置 (默认 http://192.168.3.223:27709, 环境变量
+# TDXQUANT_LOCAL_URL 兜底), 需目标机运行支持 TQ 的通达信客户端。
+
+name: tdxquantlocal
+display_name: "TdxQuant (TdxLocal)"
+runtime: none
+entry: app.plugins.tdxquantlocal.provider:TdxQuantLocalProvider
+check: app.plugins.tdxquantlocal.provider:availability
+datasets: [daily, adj_factor, minute, full_minute]
+endpoint_config: true        # 允许在设置页配置 TQ 服务地址 (secrets.json tdxquantlocal_base_url > 环境变量 > 默认)
+endpoint_env: TDXQUANT_LOCAL_URL
+description: "通达信客户端 TQ HTTP 接口(地址可配, 默认 192.168.3.223:27709, 无需 Key): 日K、除权因子、1分钟K、全量分钟四项能力; 数据深度取决于客户端盘后下载量, 未接入实时/财务, 自动回退 TickFlow。"
+usage_notes:
+  - "日K/分钟K: 按约 100 只/批、单次 24 万根上限自动切块; count 模式拉取(原始价)"
+  - "分钟线深度 = 客户端已下载的分钟数据; 通达信分钟线通常需 Level2 行情支持"
+  - "全量分钟: 修复轮当日窗口批量 + 稳态增量每股最新 N 根, 全市场一轮为数十次本地请求"
+install_hint: "无需安装依赖; 请确认目标机已启动并登录通达信客户端且开启 TQ 支持(系统-盘后数据下载可补齐历史深度), 地址不对请在下方修改"
+homepage: "https://help.tdx.com.cn/quant/"
