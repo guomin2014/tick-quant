@@ -26,6 +26,9 @@ class DailyRepairTarget:
     day: date
     # None 表示无法定位股票, 仅回补这一日的整类日K。
     symbols: tuple[str, ...] | None
+    # 标的级缺口修补: 上游当日无返回的标的视为确认非交易(停牌等),
+    # 不写入也不视为失败; 仅当该日全部问题都来自 hole 时成立。
+    allow_unresolved: bool = False
 
 
 def plan_daily_repair(issues) -> list[DailyRepairTarget]:
@@ -36,11 +39,15 @@ def plan_daily_repair(issues) -> list[DailyRepairTarget]:
         if issue.kind in {"unconfirmed", "recompute"}:
             continue
         key = TABLE_FAMILY[issue.table], issue.day
-        symbols = set(issue.symbols) if issue.symbols else None
-        previous = grouped.get(key, set())
-        grouped[key] = previous | symbols if previous is not None and symbols is not None else None
-    return [DailyRepairTarget(asset, day, tuple(sorted(symbols)) if symbols is not None else None)
-            for (asset, day), symbols in sorted(grouped.items())]
+        slot = grouped.setdefault(key, {"symbols": set(), "whole": False, "strict": False})
+        slot["strict"] = slot["strict"] or issue.kind != "hole"
+        if issue.symbols:
+            slot["symbols"].update(issue.symbols)
+        else:
+            slot["whole"] = True
+    return [DailyRepairTarget(asset, day, None if slot["whole"] else tuple(sorted(slot["symbols"])),
+                              allow_unresolved=not slot["strict"] and not slot["whole"])
+            for (asset, day), slot in sorted(grouped.items())]
 
 
 def repair_integrity_issues(repo, capset, issues, *, backup_dir: Path, on_progress=None) -> dict:
@@ -59,6 +66,7 @@ def repair_integrity_issues(repo, capset, issues, *, backup_dir: Path, on_progre
     targets = plan_daily_repair(issues)
     staging = root / ".daily_repair_staging" / backup_dir.name
     removals = {}
+    skip_write: set[DailyRepairTarget] = set()
 
     def emit(stage, pct, message, *, stage_pct=0):
         if on_progress:
@@ -99,15 +107,23 @@ def repair_integrity_issues(repo, capset, issues, *, backup_dir: Path, on_progre
             frame = (pl.concat(frames, how="diagonal_relaxed").unique(subset=["symbol", "date"], keep="last")
                      if frames else pl.DataFrame(schema={"symbol": pl.String, "date": pl.Date}))
             missing = required - set(frame["symbol"].to_list())
-            confirmed = repo.daily_repair_nontrading_symbols(target.asset_type, target.day, sorted(missing))
+            if target.allow_unresolved:
+                # 标的级缺口: 上游当日无返回即确认非交易(停牌/未上市), 无需写入
+                confirmed = set()
+            else:
+                confirmed = repo.daily_repair_nontrading_symbols(target.asset_type, target.day, sorted(missing))
             unresolved = missing - confirmed
-            if unresolved or (frame.is_empty() and not confirmed):
+            if not target.allow_unresolved and (unresolved or (frame.is_empty() and not confirmed)):
                 codes = ", ".join(sorted(unresolved)[:10])
                 if not frames:
                     raise ValueError(f"数据源未返回 {target.day} 的修补日K ({codes}), "
                                      "且无法确认原记录为非交易记录。请核对日K数据源的历史覆盖和权限, 原数据保持不变")
                 raise ValueError(f"{target.day} 缺少修补股票: {codes}, 原数据保持不变")
             removals[target] = sorted(confirmed)
+            if target.allow_unresolved and frame.is_empty():
+                # 缺口标的上游全部无数(均为非交易日), 无可写内容, 跳过落盘
+                skip_write.add(target)
+                logger.info("日K缺口修补 %s %s: 上游无返回, 按确认非交易处理", target.asset_type, target.day)
             part = staging / daily_dirname(target.asset_type) / f"date={target.day}"
             part.mkdir(parents=True, exist_ok=True)
             frame.write_parquet(part / "part.parquet")
@@ -115,11 +131,17 @@ def repair_integrity_issues(repo, capset, issues, *, backup_dir: Path, on_progre
                 raise ValueError(f"数据源返回的 {target.day} 日K未通过复检, 未写入正式数据")
 
         for i, target in enumerate(targets):
+            if target in skip_write:
+                continue
             emit("sync_daily", 45 + int(10 * i / max(len(targets), 1)), f"写入已校验的 {target.day} 修补日K")
             table = daily_dirname(target.asset_type)
             frame = pl.read_parquet(staging / table / f"date={target.day}/part.parquet", glob=False)
+            symbols = list(target.symbols) if target.symbols is not None else None
+            if target.allow_unresolved:
+                # 只落盘上游实际返回的标的; 上游无数的缺口标的按确认非交易处理
+                symbols = frame["symbol"].drop_nulls().unique().sort().to_list()
             repo.replace_daily_rows(target.asset_type, target.day, frame,
-                                    symbols=list(target.symbols) if target.symbols is not None else None,
+                                    symbols=symbols,
                                     backup_dir=backup_dir / table / f"date={target.day}",
                                     remove_symbols=removals[target])
             if removals[target]:

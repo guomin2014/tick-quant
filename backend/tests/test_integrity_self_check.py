@@ -178,6 +178,140 @@ def test_failed_repair_restores_original_and_reports_remaining(tmp_path, monkeyp
     assert final["repairable_count"] == 1
 
 
+def write_day_symbols(root, day, symbols, table="kline_daily"):
+    part = root / table / f"date={day}"
+    part.mkdir(parents=True, exist_ok=True)
+    n = len(symbols)
+    pl.DataFrame({
+        "symbol": symbols, "date": [day] * n,
+        "open": [10.0] * n, "high": [11.0] * n, "low": [9.0] * n, "close": [10.0] * n,
+        "volume": [100.0] * n, "amount": [100000.0] * n,
+        "quote_ts": pl.Series([None] * n, dtype=pl.Int64),
+    }).write_parquet(part / "part.parquet")
+
+
+GAP_DAYS = [date(2026, 10, d) for d in (23, 26, 27, 28, 29)]
+
+
+def write_gap_fixture(root, hole_day=date(2026, 10, 28)):
+    """600001.SH 全程有数; 600002.SH 仅 hole_day 缺口 (内部缺口形态)。"""
+    for day in GAP_DAYS:
+        symbols = ["600001.SH"] + ([] if day == hole_day else ["600002.SH"])
+        write_day_symbols(root, day, symbols)
+
+
+def upstream_fetch(upstream):
+    """按 (symbol, day) 命中上游数据的假取数; upstream 为空即源端无数。"""
+
+    def fetch(symbols, capset, **kwargs):
+        day = kwargs["start_time"].date()
+        rows = [{"symbol": s, "date": day, "open": 10.0, "high": 11.0, "low": 9.0,
+                 "close": 10.0, "volume": 100.0, "amount": 100000.0}
+                for s in symbols if (s, day) in upstream]
+        yield pl.DataFrame(rows) if rows else pl.DataFrame()
+
+    return fetch
+
+
+def test_scan_symbol_gaps_finds_interior_hole_only(tmp_path):
+    write_gap_fixture(tmp_path)
+    gaps = data_integrity.scan_symbol_gaps(
+        tmp_path, "kline_daily", date(2026, 10, 23), date(2026, 10, 29))
+    assert gaps == {date(2026, 10, 28): {"600002.SH"}}
+
+
+def test_scan_symbol_gaps_covers_interior_run_but_not_tails(tmp_path):
+    for day in GAP_DAYS:
+        symbols = ["600001.SH"]
+        if day in (GAP_DAYS[0], GAP_DAYS[-1]):
+            symbols.append("600003.SH")  # 仅首尾 → 中间连续内部缺口
+        if day == GAP_DAYS[0]:
+            symbols.append("600004.SH")  # 仅窗口首日 → 尾部缺失不归这里管
+        write_day_symbols(tmp_path, day, symbols)
+    gaps = data_integrity.scan_symbol_gaps(
+        tmp_path, "kline_daily", date(2026, 10, 23), date(2026, 10, 29))
+    assert gaps == {day: {"600003.SH"} for day in GAP_DAYS[1:-1]}
+
+
+def test_hole_issue_verified_upstream_and_repaired(tmp_path, monkeypatch):
+    from app.services import integrity_check, kline_sync
+    from app.tickflow.repository import DataStore, KlineRepository
+
+    monkeypatch.setattr(integrity_check, "cn_today", lambda: TODAY)
+    write_gap_fixture(tmp_path)
+    upstream = {(s, d) for d in GAP_DAYS for s in ("600001.SH", "600002.SH")}
+    monkeypatch.setattr(kline_sync, "iter_daily_frames", upstream_fetch(upstream))
+    repo = KlineRepository(DataStore(tmp_path))
+    monkeypatch.setattr(repo, "get_instruments_asset",
+                        lambda asset: pl.DataFrame({"symbol": ["600001.SH", "600002.SH"]}))
+
+    report = integrity_check.run_check(tmp_path, lookback_days=7, asset_types=["stock"], capset=object())
+    holes = [i for i in report["issues"] if i["kind"] == "hole"]
+    assert len(holes) == 1
+    assert holes[0]["date"] == "2026-10-28" and holes[0]["symbols"] == ["600002.SH"]
+    assert holes[0]["repairable"] is True
+
+    repaired = integrity_check.run_repair(repo, object(), report["id"])
+    assert repaired["issues"] == [] and repaired["status"] == "clean"
+    part = pl.read_parquet(tmp_path / "kline_daily/date=2026-10-28/part.parquet")
+    assert set(part["symbol"]) == {"600001.SH", "600002.SH"}
+
+
+def test_hole_candidate_without_upstream_data_is_not_reported(tmp_path, monkeypatch):
+    from app.services import integrity_check, kline_sync
+
+    monkeypatch.setattr(integrity_check, "cn_today", lambda: TODAY)
+    write_gap_fixture(tmp_path)
+    # 上游对 600002.SH 的 10-28 同样无数 → 停牌, 不报缺口
+    upstream = {(s, d) for d in GAP_DAYS for s in ("600001.SH", "600002.SH")}
+    upstream.discard(("600002.SH", date(2026, 10, 28)))
+    monkeypatch.setattr(kline_sync, "iter_daily_frames", upstream_fetch(upstream))
+    report = integrity_check.run_check(tmp_path, lookback_days=7, asset_types=["stock"], capset=object())
+    assert report["issues"] == [] and report["status"] == "clean"
+
+
+def test_hole_repair_skips_write_when_upstream_emptied(tmp_path, monkeypatch):
+    from app.services import integrity_check, kline_sync
+    from app.tickflow.repository import DataStore, KlineRepository
+
+    monkeypatch.setattr(integrity_check, "cn_today", lambda: TODAY)
+    write_gap_fixture(tmp_path)
+    upstream = {(s, d) for d in GAP_DAYS for s in ("600001.SH", "600002.SH")}
+    calls = []
+
+    def fetch(symbols, capset, **kwargs):
+        calls.append(kwargs["start_time"].date())
+        day = kwargs["start_time"].date()
+        # 自检与复检确认缺口后, 修补取数时上游已无数 → 跳过写入不报错
+        rows = [] if len(calls) > 2 else [
+            {"symbol": s, "date": day, "open": 10.0, "high": 11.0, "low": 9.0,
+             "close": 10.0, "volume": 100.0, "amount": 100000.0}
+            for s in symbols if (s, day) in upstream]
+        yield pl.DataFrame(rows) if rows else pl.DataFrame()
+
+    monkeypatch.setattr(kline_sync, "iter_daily_frames", fetch)
+    repo = KlineRepository(DataStore(tmp_path))
+    monkeypatch.setattr(repo, "get_instruments_asset",
+                        lambda asset: pl.DataFrame({"symbol": ["600001.SH", "600002.SH"]}))
+    report = integrity_check.run_check(tmp_path, lookback_days=7, asset_types=["stock"], capset=object())
+    assert any(i["kind"] == "hole" for i in report["issues"])
+    repaired = integrity_check.run_repair(repo, object(), report["id"])
+    assert repaired["issues"] == []
+    part = pl.read_parquet(tmp_path / "kline_daily/date=2026-10-28/part.parquet")
+    assert set(part["symbol"]) == {"600001.SH"}
+
+
+def test_plan_daily_repair_hole_allows_unresolved_only_when_hole_only():
+    from app.services import repair_daily
+
+    hole = data_integrity.IntegrityIssue(date(2026, 10, 28), "kline_daily", "hole", ("600002.SH",))
+    (target,) = repair_daily.plan_daily_repair([hole])
+    assert target.allow_unresolved and target.symbols == ("600002.SH",)
+    snap = data_integrity.IntegrityIssue(date(2026, 10, 28), "kline_daily", "snapshot", ("600003.SH",))
+    (target,) = repair_daily.plan_daily_repair([hole, snap])
+    assert not target.allow_unresolved and target.symbols == ("600002.SH", "600003.SH")
+
+
 def test_repair_refuses_stale_report(tmp_path, monkeypatch):
     from app.services import integrity_check
 

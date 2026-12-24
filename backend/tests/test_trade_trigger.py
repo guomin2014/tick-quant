@@ -11,6 +11,15 @@ from app.backtest.trade_trigger import build_entry_detail
 from app.strategy.engine import StrategyDef
 
 
+@pytest.fixture(autouse=True)
+def _seed_signals(monkeypatch):
+    """filter_history 兜底会解析全量信号依赖; 按 tests/signal_seeds 约定自带种子定义,
+    不依赖运行目录的 user_data, 也不受其他用例缓存状态影响。"""
+    from tests.signal_seeds import install_pipeline_caches
+
+    install_pipeline_caches(monkeypatch)
+
+
 def _frame(n_days: int = 120, hot_day_idx: int | None = None) -> pl.DataFrame:
     """单标的日线: 默认量 100, hot_day_idx 当日量 500。"""
     end = date(2026, 8, 31)

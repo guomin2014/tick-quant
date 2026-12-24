@@ -63,7 +63,7 @@ TABLE_FAMILY = {
 class IntegrityIssue:
     day: date
     table: str
-    kind: str  # snapshot / missing / corrupt / invalid / unconfirmed
+    kind: str  # snapshot / missing / corrupt / invalid / unconfirmed / hole
     # snapshot 且能定位时: 缺权威行(batch)的 symbol 清单 (修复只拉这些);
     # 空 = 干净或无法定位 (missing / 列缺失 / 读失败), 修复回退全市场。
     symbols: tuple[str, ...] = ()
@@ -488,6 +488,64 @@ def scan_recent_integrity(
     return issues
 
 
+def scan_symbol_gaps(
+    data_dir: Path,
+    table: str,
+    start: date,
+    end: date,
+) -> dict[date, set[str]]:
+    """窗口内标的级「内部缺口」: 该标的首尾都有数据、中间开市日却缺记录。
+
+    返回 {缺口日: symbols}。只统计窗口内首尾都有数据的标的——窗口边缘的
+    缺失 (上市初期 / 退市 / 长期停牌 / 尾部未同步) 由分区缺失与新鲜度检查
+    负责, 这里不重复判定。分区日期序列即开市日代理: 整日缺失的分区不在轴上,
+    其本身已是 missing 问题, 不会把全市场误报成标的缺口。
+    读失败的分区跳过, 由分区级检查负责报告。
+    """
+    if table not in TABLE_FAMILY:
+        raise ValueError("不支持的日K资产类型")
+    base = Path(data_dir) / table
+    pairs: list[pl.DataFrame] = []
+    days: list[date] = []
+    if base.is_dir():
+        for part in sorted(base.glob("date=*")):
+            try:
+                day = date.fromisoformat(part.name[5:])
+            except ValueError:
+                continue
+            if not part.is_dir() or not start <= day <= end:
+                continue
+            paths = partition_parquet_files(part)
+            if not paths:
+                continue
+            try:
+                frame = pl.concat(
+                    [pl.read_parquet(p, glob=False, columns=["symbol"]) for p in paths],
+                    how="vertical",
+                )
+            except (OSError, pl.exceptions.PolarsError):
+                continue
+            pairs.append(frame.with_columns(day=pl.lit(day)).select("symbol", "day"))
+            days.append(day)
+    if len(days) < 3 or not pairs:
+        return {}
+    present = pl.concat(pairs, how="vertical").drop_nulls("symbol").unique()
+    axis = pl.DataFrame({"day": days})
+    stats = present.group_by("symbol").agg(
+        pl.col("day").min().alias("first"), pl.col("day").max().alias("last"),
+    )
+    expected = (
+        stats.join(axis, how="cross")
+        .filter((pl.col("day") >= pl.col("first")) & (pl.col("day") <= pl.col("last")))
+        .select("symbol", "day")
+    )
+    holes = expected.join(present, on=["symbol", "day"], how="anti")
+    return {
+        row["day"]: set(row["symbol"])
+        for row in holes.group_by("day").agg(pl.col("symbol")).iter_rows(named=True)
+    }
+
+
 def earliest_issue_day(
     issues: list[IntegrityIssue],
     tables: Iterable[str] | None = None,
@@ -669,7 +727,8 @@ def launch_integrity_repair(
 
         assets = [TABLE_FAMILY[t] for t in active_daily_tables()]
         with qs.paused() if qs else contextlib.nullcontext():
-            report = run_check(repo.store.data_dir, asset_types=assets, on_progress=progress)
+            report = run_check(repo.store.data_dir, asset_types=assets, on_progress=progress,
+                               capset=capset)
             if report["repairable_count"]:
                 report = run_repair(repo, capset, report["id"], on_progress=progress)
             return {"integrity_report": report}

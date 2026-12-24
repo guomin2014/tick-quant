@@ -5,10 +5,10 @@ import json
 import logging
 import uuid
 from collections.abc import Callable
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
-from app.market_time import cn_now, cn_today
+from app.market_time import CN_TZ, cn_now, cn_today
 from app.services import daily_health, data_integrity
 from app.services.fs_utils import atomic_write_text
 
@@ -18,6 +18,7 @@ ASSET_LABELS = {"stock": "股票", "etf": "ETF", "index": "指数"}
 KIND_LABELS = {
     "missing": "日期缺失", "snapshot": "盘中快照未定版", "corrupt": "文件损坏或为空",
     "invalid": "日K数值异常", "unconfirmed": "缺失日期待核实",
+    "hole": "标的历史缺口",
     "recompute": "依赖指标待重算",
 }
 
@@ -61,7 +62,57 @@ def _repairable(issue: data_integrity.IntegrityIssue) -> bool:
     return issue.kind != "unconfirmed" and "目录以外" not in issue.reason
 
 
-def _scan(root: Path, days: int, assets: list[str], end: date, progress=None):
+def _gap_issues(root: Path, assets: list[str], start: date, end: date,
+                capset, progress) -> list[data_integrity.IntegrityIssue]:
+    """标的级「内部缺口」核实: 本地首尾有数、中间开市日缺记录。
+
+    本地数据无法区分「同步缺口」与「停牌」, 必须向当前日K源核实: 上游当日
+    有数 → 确认缺口 (hole, 可定向修补); 上游无数 → 视为非交易日不报;
+    取数失败 → unconfirmed 待核实。无 capset (无数据源上下文, 如旧测试)
+    时整体跳过, 不把停牌误报成缺口。
+    """
+    if capset is None:
+        return []
+    from app.services import kline_sync
+
+    candidates: dict[tuple[str, date], set[str]] = {}
+    for asset in assets:
+        table = ASSET_TABLES[asset]
+        for day, symbols in data_integrity.scan_symbol_gaps(root, table, start, end).items():
+            candidates.setdefault((table, day), set()).update(symbols)
+    issues = []
+    total = max(1, len(candidates))
+    for index, ((table, day), symbols) in enumerate(sorted(candidates.items()), 1):
+        if progress:
+            progress("integrity_check", 90, f"核对标的历史缺口 {index}/{total}",
+                     stage_pct=int(100 * index / total), skip_log=True)
+        asset = data_integrity.TABLE_FAMILY[table]
+        found: set[str] | None = set()
+        try:
+            for frame in kline_sync.iter_daily_frames(
+                sorted(symbols), capset,
+                start_time=datetime.combine(day, datetime.min.time(), tzinfo=CN_TZ),
+                end_time=datetime.combine(day, datetime.max.time(), tzinfo=CN_TZ),
+                asset_type=asset,
+            ):
+                if not frame.is_empty() and "symbol" in frame.columns:
+                    found.update(frame["symbol"].drop_nulls().to_list())
+            found &= symbols
+        except Exception:  # 源不可用降级为待核实, 不把停牌误报成缺口
+            logger.warning("标的缺口核实取数失败 %s %s", table, day, exc_info=True)
+            found = None
+        if found is None:
+            issues.append(data_integrity.IntegrityIssue(
+                day, table, "unconfirmed", symbols=tuple(sorted(symbols)),
+                reason="标的历史缺口待核实(日K数据源不可用)"))
+        elif found:
+            issues.append(data_integrity.IntegrityIssue(
+                day, table, "hole", symbols=tuple(sorted(found)),
+                reason="本地缺记录但数据源确认当日有数"))
+    return issues
+
+
+def _scan(root: Path, days: int, assets: list[str], end: date, progress=None, *, capset=None):
     if not 1 <= days <= 366 or not assets or not set(assets).issubset(ASSET_TABLES):
         raise ValueError("请选择资产类型和 1～366 天的检查范围")
     if end >= cn_today():
@@ -80,6 +131,7 @@ def _scan(root: Path, days: int, assets: list[str], end: date, progress=None):
     # 深扫已经检查了窗口内所有现存分区。旧异常或已消失的整日目录也必须读盘确认，
     # 不能仅凭窗口内没报错就跳过取数，或沿用上一次中断前的 needs_raw。
     start = end - timedelta(days=days - 1)
+    issues.extend(_gap_issues(root, assets, start, end, capset, progress))
     confirmed_seen = {(i.table, i.day) for i in issues if i.kind != "unconfirmed"}
     checked = set()
     for item in known:
@@ -112,14 +164,14 @@ def _scan(root: Path, days: int, assets: list[str], end: date, progress=None):
 
 def run_check(
     root: Path, *, lookback_days: int = 30, asset_types: list[str] | None = None,
-    on_progress: Callable | None = None, end_date: date | None = None,
+    on_progress: Callable | None = None, end_date: date | None = None, capset=None,
 ) -> dict:
     root = Path(root)
     assets = list(dict.fromkeys(asset_types if asset_types is not None else [
         data_integrity.TABLE_FAMILY[t] for t in data_integrity.active_daily_tables()
     ]))
     end = end_date or cn_today() - timedelta(days=1)
-    issues = _scan(root, lookback_days, assets, end, on_progress)
+    issues = _scan(root, lookback_days, assets, end, on_progress, capset=capset)
     report = _make_report(root, lookback_days, assets, end, issues)
     if on_progress:
         on_progress("done", 100, f"自检完成: {len(report['issues'])} 个待处理分区", stage_pct=100)
@@ -199,7 +251,7 @@ def run_repair(repo, capset, report_id: str, on_progress: Callable | None = None
     end = date.fromisoformat(previous["end_date"])
     effective_end = end
     # 报告只作确认凭证。实际修补范围重新读当前文件及持久化的待重算状态。
-    current = _scan(root, days, assets, effective_end, on_progress)
+    current = _scan(root, days, assets, effective_end, on_progress, capset=capset)
     issues = [i for i in current if _repairable(i)]
     if not issues:
         return _make_report(root, days, assets, effective_end, current)
@@ -234,7 +286,8 @@ def run_repair(repo, capset, report_id: str, on_progress: Callable | None = None
     except BaseException as exc:  # noqa: BLE001 — 取消也保留可重试状态, 保存报告后原样抛出
         failure = exc
 
-    report = run_check(root, lookback_days=days, asset_types=assets, end_date=effective_end)
+    report = run_check(root, lookback_days=days, asset_types=assets, end_date=effective_end,
+                       capset=capset)
     if (root / "integrity_backups" / backup_id).exists():
         report["backup_dir"] = f"integrity_backups/{backup_id}"
     elif previous.get("backup_dir"):
@@ -259,7 +312,7 @@ def repair_known_data(repo, capset, on_progress=None) -> None:
     active = {data_integrity.TABLE_FAMILY[t] for t in data_integrity.active_daily_tables()}
     assets = sorted({e["asset_type"] for e in daily_health.snapshot(root)["entries"]} & active)
     if assets:
-        report = run_check(root, asset_types=assets, on_progress=on_progress)
+        report = run_check(root, asset_types=assets, on_progress=on_progress, capset=capset)
         if report["repairable_count"]:
             run_repair(repo, capset, report["id"], on_progress=on_progress)
     for asset in active:

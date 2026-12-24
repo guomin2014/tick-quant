@@ -186,6 +186,7 @@ def scan_integrity(body: IntegrityScanIn, request: Request) -> dict:
     root = request.app.state.repo.store.data_dir
     return _start_data_job(request, lambda progress: run_check(
         root, lookback_days=body.lookback_days, asset_types=body.asset_types, on_progress=progress,
+        capset=request.app.state.capabilities,
     ), repair=False)
 
 

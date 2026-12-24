@@ -133,7 +133,7 @@ def _read(path: str, mtime: int, size: int, identity: tuple[int, int]) -> dict:
             if (
                 not isinstance(entry["needs_raw"], bool)
                 or not isinstance(entry.get("needs_enriched", True), bool)
-                or entry["kind"] not in {"missing", "snapshot", "corrupt", "invalid"}
+                or entry["kind"] not in {"missing", "snapshot", "corrupt", "invalid", "hole"}
                 or not isinstance(entry["reason"], str)
             ):
                 raise ValueError("invalid repair state")
