@@ -108,6 +108,72 @@ def _one_word_limit_expr(status_main: str, columns: list[str]) -> Any:
     ).fill_null(False)
 
 
+def _load_limit_pool(data_dir, as_of) -> dict | None:
+    """拉取涨跌停三池 (fuyao 专有); 任何失败返回 None, 不影响梯队主流程。"""
+    try:
+        from app.services import limit_pool
+        payload = limit_pool.get_limit_pool(data_dir, as_of)
+    except Exception:
+        logger.debug("涨跌停池兜底加载失败", exc_info=True)
+        return None
+    if not isinstance(payload, dict) or payload.get("state") not in ("ok", "fallback_prev"):
+        return None
+    return payload
+
+
+def _pool_sealed_vol(item: dict, close) -> float | None:
+    """涨停池 seal_money(元) → sealed_vol(手): 手 = 元 / (价 × 100)。"""
+    try:
+        money = float(item.get("seal_money"))
+        price = float(item.get("last_price") or close)
+    except (TypeError, ValueError):
+        return None
+    if money <= 0 or price <= 0:
+        return None
+    return money / (price * 100)
+
+
+def _apply_limit_pool_overlay(
+    rows: list[dict], payload: dict, is_down: bool, status_main: str, status_broken: str
+) -> None:
+    """涨跌停池兜底 + 字段透传 (depth5 sealed 缺失时的叠加层)。
+
+    - 封单判定: 仅 status=主状态 且 sealed_status 未定 (None/pending) 的行按池归属
+      补 sealed_status/sealed_vol; 炸板池命中与 depth5 fake 同口径 (状态降级炸板)。
+    - 字段透传: 命中任一池的行附加 pool=原始 item (封单额/开板次数/涨停原因等)。
+    - 不覆盖 status 已是其他值、sealed 已确认 (real/fake) 的行。
+    """
+    up = payload.get("up") or {}
+    down = payload.get("down") or {}
+    brk = payload.get("break") or {}
+    for r in rows:
+        sym = r.get("symbol")
+        if not sym:
+            continue
+        broke = False
+        if is_down:
+            item = down.get(sym)
+        else:
+            item = up.get(sym)
+            if item is None and sym in brk:
+                item = brk[sym]
+                broke = True
+        if not isinstance(item, dict):
+            continue
+        r["pool"] = item
+        if r.get("status") != status_main or r.get("sealed_status") not in (None, "pending"):
+            continue
+        if broke:
+            r["status"] = status_broken
+            r["sealed_status"] = "fake"
+        else:
+            r["sealed_status"] = "real"
+            if not is_down:
+                vol = _pool_sealed_vol(item, r.get("close"))
+                if vol is not None:
+                    r["sealed_vol"] = vol
+
+
 def _safe_ext_value(value: Any) -> Any:
     if isinstance(value, float) and not math.isfinite(value):
         return None
@@ -1472,6 +1538,17 @@ def limit_ladder(
             if isinstance(v, float) and not math.isfinite(v):
                 r[k] = None
 
+    # ── fuyao 涨跌停池兜底 (depth5 sealed 未就绪时才拉取, 避免热路径远程调用) ──
+    pool_state = None
+    if not sealed_ready:
+        pool_payload = _load_limit_pool(repo.store.data_dir, as_of)
+        if pool_payload is not None:
+            pool_state = {
+                "state": pool_payload.get("state"),
+                "trade_date": pool_payload.get("trade_date"),
+            }
+            _apply_limit_pool_overlay(rows, pool_payload, is_down, status_main, status_broken)
+
     # 按 boards 分组
     tiers: dict[int, list] = {}
     for r in rows:
@@ -1497,7 +1574,32 @@ def limit_ladder(
         },
         "sealed_counts_up": sealed_counts_up,
         "sealed_counts_down": sealed_counts_down,
+        "limit_pool": pool_state,
     }
+
+
+@router.get("/limit-pools")
+def limit_pools(request: Request, as_of: date | None = None):
+    """涨跌停三池 (fuyao 专有): 涨停/跌停/炸板, item 按 symbol 分组的原始字段。
+
+    非交易日/当日未发布由服务层自动回退上一交易日 (state=fallback_prev);
+    fuyao 未配置时 state=source_unavailable。历史日按日落 JSON 缓存。
+    """
+    from app.services import limit_pool
+
+    return limit_pool.get_limit_pool(request.app.state.repo.store.data_dir, as_of)
+
+
+@router.get("/limit-up-ladder")
+def limit_up_ladder(request: Request):
+    """连板天梯矩阵 (fuyao 专有): 近 30 交易日连板梯队, 按日缓存。
+
+    返回 {state, fetched_date, window, days:{date: {boards}}};
+    fuyao 未配置时 state=source_unavailable。
+    """
+    from app.services import limit_pool
+
+    return limit_pool.get_ladder_matrix(request.app.state.repo.store.data_dir)
 
 
 def _parse_ext_columns(ext_columns: str) -> list[tuple[str, str, str | None]]:

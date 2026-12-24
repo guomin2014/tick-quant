@@ -214,6 +214,67 @@ class FuyaoClient(FuyaoHistoryClient):
             params["date"] = date
         return self._get("/api/a-share/auction/short-term-benchmark", params)
 
+    # ---- 涨跌停池 (特色数据) ----
+    _POOL_PATHS = {
+        "up": "/api/a-share/special-data/limit-up-pool",
+        "down": "/api/a-share/special-data/limit-down-pool",
+        "break": "/api/a-share/special-data/limit-break-pool",
+    }
+    _POOL_PAGE_SIZE = 200
+    _POOL_MAX_PAGES = 10  # 兜底: 全市场涨停极端日 ~200 只, 2 页足够; 上限防死循环
+
+    def limit_pool(
+        self,
+        kind: str,
+        date_ms: int | None = None,
+        *,
+        sort_field: str | None = None,
+        sort_dir: str = "desc",
+    ) -> dict:
+        """涨跌停股票池 (kind: up/down/break), 自动翻页合并。
+
+        返回 data 容器: {timestamp, pagination, item[]}。date_ms 为上海零点
+        epoch ms (provider 层 _ms_of_date 换算); 省略时服务端取当前自然日。
+        显式传非交易日返回 code=1002 (由调用方做交易日回退)。
+        """
+        path = self._POOL_PATHS[kind]
+        items: list[dict] = []
+        first: dict = {}
+        for page in range(1, self._POOL_MAX_PAGES + 1):
+            params: dict = {"page": page, "size": self._POOL_PAGE_SIZE}
+            if date_ms is not None:
+                params["date_ms"] = date_ms
+            if sort_field:
+                params["sort_field"] = sort_field
+                params["sort_dir"] = sort_dir
+            data = self._get(path, params)
+            if not first:
+                first = data
+            batch = data.get("item")
+            if not isinstance(batch, list) or not batch:
+                break
+            items.extend(batch)
+            pagination = data.get("pagination") or {}
+            try:
+                total_pages = int(pagination.get("pages") or 1)
+            except (TypeError, ValueError):
+                total_pages = 1
+            if page >= total_pages:
+                break
+            time.sleep(_PAGE_INTERVAL_S)
+        merged = dict(first)
+        merged["item"] = items
+        return merged
+
+    def limit_up_ladder(self) -> dict:
+        """连板天梯: 近 30 个交易日的连板梯队矩阵 (无入参)。
+
+        返回 data 容器: {timestamp, window:{length,date_list,board_caps},
+        item:[{date, boards:{two_board..seven_over:[{thscode,board_num,
+        seal_nextday,sign_level}]}}]}。
+        """
+        return self._get("/api/a-share/special-data/limit-up-ladder", {})
+
     # ---- 市场 dump ----
     def dump_download_url(self, dump_kind: str) -> dict:
         """获取 dump 预签名下载信息(约 300s 有效)。

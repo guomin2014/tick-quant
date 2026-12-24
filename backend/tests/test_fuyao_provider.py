@@ -295,11 +295,15 @@ def _index_provider_with(monkeypatch, **kwargs):
     return FuyaoProvider(), fake
 
 
-def test_realtime_indices_maps_and_keeps_volume_unit(monkeypatch):
-    """指数快照 → realtime record; volume 无股→手口径, 直接透传。"""
+def test_realtime_indices_maps_and_converts_volume_to_hand(monkeypatch):
+    """指数快照 → realtime record; volume 与 A 股快照同为股 → floor(/100) 转手。
+
+    2026-12-24 实测: 指数快照 volume=380亿(股), 与历史日K手口径差 100 倍,
+    透传会把当日指数成交量放大 100 倍。
+    """
     provider, fake = _index_provider_with(
         monkeypatch,
-        rows=[_row("000001.SH", volume=576656606, price_change_ratio_pct=0.86)],
+        rows=[_row("000001.SH", volume=38076558000, price_change_ratio_pct=0.86)],
         server_ts=1787542612000,
     )
     records = provider.get_realtime_indices(["000001.SH", "399001.SZ"])
@@ -309,7 +313,7 @@ def test_realtime_indices_maps_and_keeps_volume_unit(monkeypatch):
     assert r["symbol"] == "000001.SH"
     assert r["change_pct"] == pytest.approx(0.0086)
     assert r["timestamp"] == 1787542612000
-    assert r["volume"] == 576656606  # 不做 /100
+    assert r["volume"] == 380765580  # 股 → 手
 
 
 def test_realtime_indices_skips_bj_symbols(monkeypatch):
