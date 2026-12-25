@@ -239,7 +239,7 @@ export function LightweightDaily({ data, assetType, symbol = '', height = 480, a
 
   return <div className={`min-w-0 ${alignedLayout ? 'stock-chart-contents' : ''}`} data-testid="lightweight-daily">
     {showInfoBar && <div className={`min-h-16 self-start border-b border-border/50 px-3 py-2 text-[11px] font-mono tabular-nums ${alignedLayout || customMain.length ? '' : 'xl:h-16'}`}>
-      <div className="flex min-h-5 flex-wrap items-center gap-x-3 gap-y-1">
+      <div className="flex min-h-5 flex-nowrap items-center gap-x-2 overflow-x-auto">
         <span className="font-medium text-foreground">{dateDisplay}</span>
         {currentEvent && <span style={{ color: eventTextColor(currentEvent, current, theme) }} title="阴阳按收盘价与开盘价判断，影线保留原来的涨跌色">
           {currentEvent.event === 'limit_down' ? '跌停' : currentEvent.event === 'broken_limit_up' || currentEvent.event === 'limit_down_recovery'

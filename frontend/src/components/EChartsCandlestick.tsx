@@ -1192,7 +1192,7 @@ export function EChartsCandlestick({
     if (!d) return ''
     const floatShares = stockInfo?.float_shares
     const turnoverRate = floatShares && d.volume ? (d.volume * 100 / floatShares * 100) : null
-    let html = `<div style="display:flex;align-items:center;gap:6px;padding:0 8px;font:11px 'JetBrains Mono',monospace;min-height:20px;flex-wrap:wrap">`
+    let html = `<div style="display:flex;align-items:center;gap:6px;padding:0 8px;font:11px 'JetBrains Mono',monospace;min-height:20px;flex-wrap:nowrap;overflow-x:auto">`
     html += `<span style="color:${CT().text}">${d.date}</span>`
     html += `<span style="color:${CT().text}">开</span>`
     html += `<span style="color:${d.open >= d.close ? THEME.bear : THEME.bull}">${d.open.toFixed(digits)}</span>`
@@ -1214,12 +1214,10 @@ export function EChartsCandlestick({
       html += `<span style="color:${CT().text}">${turnoverRate.toFixed(2)}%</span>`
     }
     if (d.volume != null) {
-      html += `<span style="color:${CT().text}">量</span>`
-      html += `<span style="color:${CT().text}">${fmtVolume(d.volume)}</span>`
+      html += `<span style="color:${CT().text};white-space:nowrap">量 ${fmtVolume(d.volume)}</span>`
     }
     if (d.amount != null) {
-      html += `<span style="color:${CT().text}">额</span>`
-      html += `<span style="color:${CT().text}">${fmtBigNum(d.amount)}</span>`
+      html += `<span style="color:${CT().text};white-space:nowrap">额 ${fmtBigNum(d.amount)}</span>`
     }
     html += `</div>`
     if (showMA) {
