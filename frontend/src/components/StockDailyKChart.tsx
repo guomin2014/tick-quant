@@ -83,6 +83,7 @@ export function toOHLC(rows: ResampledDailyRow[]): OHLC[] {
       low: Number(r.low),
       close: Number(r.close),
       volume: Number(r.volume ?? 0),
+      amount: r.amount != null ? Number(r.amount) : undefined,
       barStartDate: r.bar_start_date,
       barEndDate: r.bar_end_date,
       barCount: r.bar_count,

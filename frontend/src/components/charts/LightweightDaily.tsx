@@ -3,7 +3,7 @@ import type { SeriesMarker, Time } from 'lightweight-charts'
 import { isCandleBullish, isFlatBearishCandle, type ChartMarker, type DailyChartProps, type OHLC } from '@/lib/chart-types'
 import { SUB_CHART_META, volMaN, volumeRatioAt, volumeRatioLabels, volumeRatioReadout } from '@/lib/chart-indicators'
 import { CHART_COLORS as C, chartBarTime, lineData, validChartRows, type PlotSeries } from '@/lib/lightweight-model'
-import { fmtVolume, fmtPct, pricePrecision, priceReadoutColorClass } from '@/lib/format'
+import { fmtVolume, fmtBigNum, fmtPct, pricePrecision, priceReadoutColorClass } from '@/lib/format'
 import { CHART_LAYOUT, plotPaneHeights } from '@/lib/chart-layout'
 import { useTheme, type Theme } from '@/lib/theme'
 import { EVENT_COLORS, eventBodyColor } from '@/lib/daily-candle-events'
@@ -252,6 +252,8 @@ export function LightweightDaily({ data, assetType, symbol = '', height = 480, a
           </span>)}
         {change != null && <span style={{ color: change >= 0 ? C.up : C.down }}>{fmtPct(change)}</span>}
         {turnover != null && <span className="text-muted">换手 {fmtPct(turnover)}</span>}
+        {current?.volume != null && <span className="text-muted">量 {fmtVolume(current.volume)}</span>}
+        {current?.amount != null && <span className="text-muted">额 {fmtBigNum(current.amount)}</span>}
       </div>
       <div className="mt-1 flex min-h-4 flex-wrap gap-x-4 gap-y-1 text-[10px]">
         {showMA && maFields.map(([field, token]) => <span key={field} style={{ color: color(token) }}>{field.toUpperCase()} {price(current?.[field], precision)}</span>)}

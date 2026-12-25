@@ -7,6 +7,8 @@ export interface OHLC {
   low: number
   close: number
   volume?: number
+  /** 当日成交额 (元); 分钟/周期重采样时为窗口合计 */
+  amount?: number
   barStartDate?: string
   barEndDate?: string
   barCount?: number

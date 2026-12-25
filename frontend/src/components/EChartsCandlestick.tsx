@@ -1,6 +1,6 @@
 import { useEffect, useRef, useCallback, useMemo } from 'react'
 import { chartTheme, getTheme, useTheme } from '@/lib/theme'
-import { fmtPct, pricePrecision } from '@/lib/format'
+import { fmtPct, fmtVolume, fmtBigNum, pricePrecision } from '@/lib/format'
 import * as echarts from 'echarts'
 import type { ECharts, EChartsOption } from 'echarts'
 
@@ -912,6 +912,14 @@ export function EChartsCandlestick({
       html += `<span style="color:${CT().text}">换手</span>`
       html += `<span style="color:${CT().text}">${turnoverRate.toFixed(2)}%</span>`
     }
+    if (d.volume != null) {
+      html += `<span style="color:${CT().text}">量</span>`
+      html += `<span style="color:${CT().text}">${fmtVolume(d.volume)}</span>`
+    }
+    if (d.amount != null) {
+      html += `<span style="color:${CT().text}">额</span>`
+      html += `<span style="color:${CT().text}">${fmtBigNum(d.amount)}</span>`
+    }
     // 至今: 仅当竖虚线(crosshair)在图上且鼠标悬停某根 K 线时显示。
     // 最新价取最后一根K线收盘 (后端 _maybe_inject_live_candle 盘中注入实时价, 收盘后即最近收盘)。
     // 基准取该K线昨收(前一日收盘), 与同花顺及全市场涨幅口径一致; 数据第一根K线无昨收则跳过。
@@ -1204,6 +1212,14 @@ export function EChartsCandlestick({
     if (turnoverRate != null) {
       html += `<span style="color:${CT().text}">换手</span>`
       html += `<span style="color:${CT().text}">${turnoverRate.toFixed(2)}%</span>`
+    }
+    if (d.volume != null) {
+      html += `<span style="color:${CT().text}">量</span>`
+      html += `<span style="color:${CT().text}">${fmtVolume(d.volume)}</span>`
+    }
+    if (d.amount != null) {
+      html += `<span style="color:${CT().text}">额</span>`
+      html += `<span style="color:${CT().text}">${fmtBigNum(d.amount)}</span>`
     }
     html += `</div>`
     if (showMA) {

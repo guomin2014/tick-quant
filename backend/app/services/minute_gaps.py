@@ -248,6 +248,7 @@ def scan_minute_gaps(
             continue
         scanned_dates += 1
         groups = minute_groups(df, trade_date, expected)
+        print("分钟分区 %s: %s", part, groups)
         active = _daily_active_symbols(daily_dir, date_str)
         if not symbols and stamp[0]:
             checked = (groups, active) if expected == FULL_DAY_BARS else None
