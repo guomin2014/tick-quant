@@ -718,7 +718,7 @@ export function Data() {
         }
       />
 
-      <div className="mx-auto px-8 py-6 space-y-6 max-w-6xl">
+      <div className="mx-auto px-8 py-6 space-y-6 max-w-7xl">
         {/* 无 Key 提示 —— 非阻断: 历史日K走免费通道, 实时等能力取决于所选数据源 */}
         {isNoKey && (
           <div className="flex items-center gap-2 rounded-card border border-border bg-elevated/40 px-3 py-2 text-xs">
@@ -828,13 +828,13 @@ export function Data() {
                   </div>
                   <div className="flex items-center gap-2 font-mono text-secondary">
                     {s?.last_instruments_run && (
-                      <span className={`inline-flex flex-col items-center leading-tight ${isToday(s.last_instruments_run) ? 'text-bear' : 'text-secondary/70'}`}>
+                      <span className={`inline-flex items-baseline gap-1 whitespace-nowrap ${isToday(s.last_instruments_run) ? 'text-bear' : 'text-secondary/70'}`}>
                         <span>✓ {formatScheduleDatePart(s.last_instruments_run)}</span>
                         <span>{formatScheduleTimePart(s.last_instruments_run)}</span>
                       </span>
                     )}
                     {s?.next_instruments_run && (
-                      <span className="inline-flex flex-col items-center leading-tight text-foreground">
+                      <span className="inline-flex items-baseline gap-1 whitespace-nowrap text-foreground">
                         <span>→ {formatScheduleDatePart(s.next_instruments_run)}</span>
                         <span>{formatScheduleTimePart(s.next_instruments_run)}</span>
                       </span>
@@ -875,13 +875,13 @@ export function Data() {
                   </div>
                   <div className="flex items-center gap-2 font-mono text-secondary">
                     {s?.last_pipeline_run && (
-                      <span className={`inline-flex flex-col items-center leading-tight ${isToday(s.last_pipeline_run) ? 'text-bear' : 'text-secondary/70'}`}>
+                      <span className={`inline-flex items-baseline gap-1 whitespace-nowrap ${isToday(s.last_pipeline_run) ? 'text-bear' : 'text-secondary/70'}`}>
                         <span>✓ {formatScheduleDatePart(s.last_pipeline_run)}</span>
                         <span>{formatScheduleTimePart(s.last_pipeline_run)}</span>
                       </span>
                     )}
                     {s?.next_pipeline_run && (
-                      <span className="inline-flex flex-col items-center leading-tight text-foreground">
+                      <span className="inline-flex items-baseline gap-1 whitespace-nowrap text-foreground">
                         <span>→ {formatScheduleDatePart(s.next_pipeline_run)}</span>
                         <span>{formatScheduleTimePart(s.next_pipeline_run)}</span>
                       </span>
