@@ -1190,10 +1190,12 @@ class QuoteService:
 
         # 快照累积临时分钟K: demand 命中的股票按分钟聚合落盘
         # (kline_minute/date=*/part.parquet.temp), 正式分钟K同步后按标的让位;
-        # 只取 stock_records, 指数/ETF 不进入分钟库。
+        # ETF 不进入分钟库; 指数无正式分钟分区, 全部同步指数都累积作分时兜底。
+        from app.services import snapshot_minutes
         if demand_symbols:
-            from app.services import snapshot_minutes
             snapshot_minutes.record_batch(stock_records, demand_symbols, int(fetched_at))
+        if index_records:
+            snapshot_minutes.record_batch(index_records, all_index_symbols, int(fetched_at))
 
         # ---- 更新元信息 ----
         with self._lock:

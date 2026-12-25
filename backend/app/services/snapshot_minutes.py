@@ -1,6 +1,6 @@
 """快照累积临时分钟K (持久化; 正式分钟K落盘后按标的让位)。
 
-quote_service 每轮实时快照到达时, 把 demand 命中的股票按分钟聚合为
+quote_service 每轮实时快照到达时, 把 demand 命中的股票与全部同步指数按分钟聚合为
 (symbol, datetime, open, high, low, close, volume, amount) 分钟K,
 写入 <data_dir>/kline_minute/date=YYYY-MM-DD/part.parquet.temp —
 与正式分区同目录, 以 .temp 后缀区分 (必须后缀结尾: part.temp.parquet
@@ -20,8 +20,10 @@ quote_service 每轮实时快照到达时, 把 demand 命中的股票按分钟�
 - kline_sync._write_minute_partition 每次正式分钟K落盘后调 discard_synced,
   按 (日期, 标的) 移除临时行 —— 「同步分钟K才替换/删除」; 未同步前一直保留。
 - 跨重启保留: 读侧直读分区文件; 内存仅做当日增量聚合与读缓存。
-- 仅 stock: 调用方传入 stock_records; 读侧 asset_type != 'stock' 不叠加。
-- 仅 raw 基准库可见 (与 pending 同语义): 判定在 repository 读侧, 本模块不感知。
+- 仅 stock + index: 调用方传入 stock_records / index_records; 股票侧由
+  repository 读侧按 asset_type 叠加, 指数侧由 /api/index/minute 在分钟源
+  拉空时回退本帧 (指数无正式分钟分区, 与股票共用同一临时分区, 符号空间不相交)。
+- ETF 不进入: etf_records 不传入 record_batch。
 """
 from __future__ import annotations
 
@@ -46,7 +48,7 @@ BAR_COLUMNS = ["symbol", "datetime", "open", "high", "low", "close", "volume", "
 _MINUTE_KEYS = ["symbol", "datetime"]
 
 # 落盘节流: 读侧经内存帧实时可见, 磁盘仅作持久化, 30s 一轮足够。
-_FLUSH_INTERVAL_S = 30.0
+_FLUSH_INTERVAL_S = 600.0
 # 临时分区保留天数: 分钟同步长期失效时兜底, 防目录无限增长。
 _KEEP_DAYS = 30
 # 累积标的上限: demand 失控时的兜底, 正常自选+订阅远小于此。

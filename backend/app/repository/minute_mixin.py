@@ -160,8 +160,8 @@ class MinuteQueryMixin:
         return str(path) if path.exists() else None
 
     def _snapshot_minute_enabled(self, asset_type: str) -> bool:
-        """快照累积临时分钟K仅 stock + raw 基准库可见 (与 pending 同语义)。"""
-        return asset_type == "stock" and minute_basis_is_raw(self.store.data_dir)
+        """快照累积临时分钟K仅 stock 可见; 正式分区按键优先, 临时K只补缺。"""
+        return asset_type == "stock"
 
     def _snapshot_minute_frame(self, trade_date: date, asset_type: str, symbol_filter: pl.Expr) -> pl.DataFrame:
         """当日临时分钟K帧 (kline_minute/date=*/part.parquet.temp), 失败按无数据降级。"""

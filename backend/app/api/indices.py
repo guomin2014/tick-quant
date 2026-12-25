@@ -149,13 +149,26 @@ def get_index_minute(
             while len(_index_minute_cache) > _INDEX_MINUTE_CACHE_MAX:
                 oldest = min(_index_minute_cache, key=lambda k: _index_minute_cache[k][0])
                 del _index_minute_cache[oldest]
+    source = "live" if not df.is_empty() else "none"
+    if df.is_empty() and day <= today:
+        # 指数无正式分钟分区: 分钟源拉空时回退快照累积临时分钟K
+        # (quote_service 按分钟聚合的指数实时快照, 与股票分时同一兜底语义)。
+        try:
+            from app.services import snapshot_minutes
+            snap = snapshot_minutes.frame_for(day)
+            if not snap.is_empty():
+                df = snap.filter(pl.col("symbol") == symbol)
+                if not df.is_empty():
+                    source = "snapshot"
+        except Exception:  # noqa: BLE001 — 快照兜底是增强层, 失败不影响 live 结果
+            logger.warning("指数快照分钟K兜底读取失败 %s %s", symbol, day, exc_info=True)
     payload = {
         "symbol": symbol,
         "name": info.get("name"),
         "index_info": info,
         "date": str(day),
         "rows": df.to_dicts(),
-        "source": "live" if not df.is_empty() else "none",
+        "source": source,
     }
     if include_equal_weight:
         ew_enabled = preferences.get_index_intraday_equal_weight_enabled()
