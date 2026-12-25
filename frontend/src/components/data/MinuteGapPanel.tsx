@@ -8,13 +8,26 @@
  */
 import { useMemo, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { AlertTriangle, CheckCircle2, Download, Loader2, RefreshCw, Search } from 'lucide-react'
-import { api, type MinuteGapRow } from '@/lib/api'
+import { AlertTriangle, CheckCircle2, Download, Loader2, RefreshCw, Search, ShieldCheck } from 'lucide-react'
+import { api, type MinuteGapDay, type MinuteGapRow } from '@/lib/api'
 import { QK } from '@/lib/queryKeys'
 import { toast } from '@/components/Toast'
 import './MinuteGapPanel.css'
 
 const PAGE = 10
+
+const DAY_STATUS_LABEL: Record<MinuteGapDay['status'], string> = {
+  ok: '完整',
+  incomplete: '不完整',
+  missing: '缺失',
+}
+const DAY_STATUS_CLASS: Record<MinuteGapDay['status'], string> = {
+  ok: 'text-bear',
+  incomplete: 'text-warning',
+  missing: 'text-danger',
+}
+// 深度体检逐日表的列模板: 表头与行必须共用同一模板, auto 列会各自按内容定宽导致错位
+const DAY_GRID_COLS = 'grid-cols-[6.5rem_repeat(5,minmax(3.5rem,1fr))_3.5rem_5.5rem]'
 
 export function MinuteGapPanel({ hasCap = true, onJobStart, onReload, asset = 'stock' }: {
   asset?: 'stock' | 'etf'
@@ -34,6 +47,25 @@ export function MinuteGapPanel({ hasCap = true, onJobStart, onReload, asset = 's
       return report
     },
     staleTime: 30_000,
+  })
+
+  // 深度体检: 手动触发, 逐日核对「日线有成交但分钟缺失/不完整」的交易日
+  const [deepOn, setDeepOn] = useState(false)
+  const deep = useQuery({
+    queryKey: [...(asset === 'etf' ? QK.etfMinuteGaps : QK.minuteGaps), 'deep'],
+    queryFn: () => api.minuteGaps({ limit: 2000, asset_type: asset, deep: true }),
+    enabled: deepOn,
+    staleTime: 30_000,
+  })
+  const deepDays = useMemo(() => deep.data?.days ?? [], [deep.data])
+  const anomalyDays = useMemo(() => deepDays.filter(d => d.status !== 'ok'), [deepDays])
+  const rangeRepair = useMutation({
+    mutationFn: ({ start, end }: { start: string; end: string }) => api.syncMinuteRange(start, end),
+    onSuccess: (result) => {
+      qc.invalidateQueries({ queryKey: QK.pipelineJobs })
+      toast('已启动分钟K范围补拉，可在数据页查看进度', 'success')
+      onJobStart?.(result.job_id)
+    },
   })
 
   const all = gaps.data?.gaps ?? []
@@ -106,6 +138,16 @@ export function MinuteGapPanel({ hasCap = true, onJobStart, onReload, asset = 's
           )}
           <button
             type="button"
+            onClick={() => { setDeepOn(true); if (deepOn) void deep.refetch() }}
+            disabled={deep.isFetching || gaps.isFetching || repair.isPending}
+            title="从分钟K首个分区日到最新日线日逐日核对：日线有成交但分钟缺失或不完整的交易日记为异常"
+            className="inline-flex shrink-0 items-center gap-1 rounded-btn border border-border px-2.5 py-1.5 text-[11px] text-secondary hover:text-accent disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/60"
+          >
+            {deep.isFetching ? <Loader2 className="h-3 w-3 animate-spin" /> : <ShieldCheck className="h-3 w-3" />}
+            {deep.isFetching ? '深度体检中…' : '深度体检'}
+          </button>
+          <button
+            type="button"
             onClick={() => gaps.refetch()}
             disabled={gaps.isFetching || repair.isPending}
             className="inline-flex shrink-0 items-center gap-1 rounded-btn border border-border px-2.5 py-1.5 text-[11px] text-secondary hover:text-accent disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/60"
@@ -115,6 +157,94 @@ export function MinuteGapPanel({ hasCap = true, onJobStart, onReload, asset = 's
           </button>
         </div>
       </div>
+
+      {deepOn && (
+        <div className="space-y-2 rounded-card border border-border/60 p-3">
+          {deep.isLoading || (deep.isFetching && !deep.data) ? (
+            <div className="flex items-center gap-2 py-2 text-[11px] text-muted">
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              正在逐日核对分钟覆盖（分钟K首日 → 最新日线日）…
+            </div>
+          ) : deep.isError ? (
+            <div className="text-[11px] text-danger">深度体检失败：{String((deep.error as Error)?.message ?? deep.error)}</div>
+          ) : deep.data?.days ? (
+            <>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-[11px] text-secondary">
+                  {deep.data.range ? `${deep.data.range.from} ~ ${deep.data.range.to} · ` : ''}
+                  共 {deepDays.length} 个交易日 · 异常 {anomalyDays.length} 天
+                  {anomalyDays.length > 0 && (
+                    <span className="text-muted">
+                      （缺失 {anomalyDays.filter(d => d.status === 'missing').length} · 不完整 {anomalyDays.filter(d => d.status === 'incomplete').length}）
+                    </span>
+                  )}
+                </span>
+                {anomalyDays.length > 0 && (
+                  <button
+                    type="button"
+                    disabled={!hasCap || rangeRepair.isPending || deep.isFetching}
+                    onClick={() => rangeRepair.mutate({ start: anomalyDays[0].date, end: anomalyDays[anomalyDays.length - 1].date })}
+                    className="inline-flex shrink-0 items-center gap-1.5 rounded-btn bg-accent/90 px-3 py-1.5 text-[11px] font-medium text-white hover:bg-accent disabled:opacity-40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/60"
+                  >
+                    {rangeRepair.isPending ? <Loader2 className="h-3 w-3 animate-spin" /> : <Download className="h-3 w-3" />}
+                    {rangeRepair.isPending ? '正在启动…' : `补拉异常范围（${anomalyDays[0].date} ~ ${anomalyDays[anomalyDays.length - 1].date}）`}
+                  </button>
+                )}
+              </div>
+              {rangeRepair.isError && (
+                <div role="alert" className="rounded-btn border border-danger/30 bg-danger/5 px-3 py-2 text-xs text-danger">
+                  范围补拉启动失败：{String((rangeRepair.error as Error)?.message ?? rangeRepair.error)}
+                </div>
+              )}
+              {anomalyDays.length === 0 ? (
+                <span className="flex items-center gap-1 text-[11px] text-bear">
+                  <CheckCircle2 className="h-3.5 w-3.5" />
+                  所有交易日分钟覆盖完整
+                </span>
+              ) : (
+                <div className="max-h-72 overflow-auto rounded-btn border border-border/60">
+                  <div aria-hidden="true" className={`sticky top-0 z-10 grid ${DAY_GRID_COLS} items-center gap-x-3 border-b border-border bg-surface px-3 py-1.5 text-[10px] font-medium whitespace-nowrap text-muted`}>
+                    <span>日期</span>
+                    <span className="text-right">日线活跃</span>
+                    <span className="text-right">分钟覆盖</span>
+                    <span className="text-right">缺席</span>
+                    <span className="text-right">不完整</span>
+                    <span className="text-right">缺根</span>
+                    <span className="text-right">状态</span>
+                    <span className="text-right">操作</span>
+                  </div>
+                  <ul>
+                    {anomalyDays.map(d => (
+                      <li key={d.date} className={`grid ${DAY_GRID_COLS} items-center gap-x-3 border-b border-border/40 px-3 py-1.5 text-[11px] last:border-b-0`}>
+                        <span className="whitespace-nowrap font-mono text-secondary">{d.date}</span>
+                        <span className="text-right font-mono whitespace-nowrap text-muted">{d.daily_active ?? '—'}</span>
+                        <span className="text-right font-mono whitespace-nowrap text-secondary">{d.minute_symbols}</span>
+                        <span className="text-right font-mono whitespace-nowrap text-warning">{d.absent ?? '—'}</span>
+                        <span className="text-right font-mono whitespace-nowrap text-warning">{d.incomplete_symbols}</span>
+                        <span className="text-right font-mono whitespace-nowrap text-warning">{d.missing_bars || '—'}</span>
+                        <span className={`text-right whitespace-nowrap text-[10px] font-medium ${DAY_STATUS_CLASS[d.status]}`}>{DAY_STATUS_LABEL[d.status]}</span>
+                        <span className="text-right whitespace-nowrap">
+                          <button
+                            type="button"
+                            disabled={!hasCap || rangeRepair.isPending}
+                            onClick={() => rangeRepair.mutate({ start: d.date, end: d.date })}
+                            className="rounded-btn border border-border px-2 py-1 text-[10px] text-secondary hover:border-accent hover:text-accent disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/60"
+                          >
+                            补拉此日
+                          </button>
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+              <p className="text-[10px] leading-relaxed text-muted">
+                深度口径：以日线有成交的标的为期望集合，分钟分区缺失或有标的缺席/不完整即记为异常；缺席规模按日汇总，「补拉此日/范围」按整日全市场重拉（只增不改）。
+              </p>
+            </>
+          ) : null}
+        </div>
+      )}
 
       {(gaps.data?.inactive_symbol_days ?? 0) > 0 && (
         <p className="rounded-btn border border-border/60 bg-base/30 px-3 py-2 text-[11px] leading-relaxed text-muted">

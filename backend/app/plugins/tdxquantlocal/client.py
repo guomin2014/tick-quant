@@ -20,7 +20,7 @@ import httpx
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_BASE_URL = "http://192.168.3.223:27709"
+DEFAULT_BASE_URL = "http://127.0.0.1:17709"
 BASE_URL_ENV = "TDXQUANT_LOCAL_URL"  # 环境变量覆盖 (部署在固定机器时用)
 SECRETS_KEY = "tdxquantlocal_base_url"  # 设置页配置的地址存 secrets.json, 优先级高于 .env
 

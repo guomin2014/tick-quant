@@ -1818,31 +1818,42 @@ def get_minute_gaps(
     dates: str | None = Query(None, description="逗号分隔 YYYY-MM-DD, 只看这些交易日"),
     limit: int = Query(500, ge=1, le=2000, description="最多返回的缺口行数"),
     asset_type: Literal["stock", "etf"] = "stock",
+    deep: bool = Query(False, description="深度体检: 从分钟K首日到最新日线日逐日核对覆盖"),
 ):
     """分钟数据缺口体检: 列出本地分区中分钟 K 不完整的 (标的, 交易日)。
 
     只做**发现**, 不做补齐 —— 上游分钟源通常只提供最近 N 天, 超出窗口的历史
     缺口补不回来, 盲目补拉会白等且返回空。前端据此展示残缺清单并标注
     「可补 / 超出源窗口」, 避免用户误以为「同步完成 = 数据完整」。
+
+    deep=true 时改用覆盖口径: 以日线活跃标的为期望集合, 分钟分区缺失或
+    大面积缺席的交易日也记为异常 (响应附 days 逐日明细); symbols/dates/
+    tracked 过滤不适用于深度模式。
     """
-    from app.services.minute_gaps import scan_minute_gaps
+    from app.services.minute_gaps import scan_minute_coverage_deep, scan_minute_gaps
 
     repo = request.app.state.repo
     now = cn_now()
-    tracked = None
-    if asset_type == "etf" and not symbols:
-        from app.tickflow.pools import get_pool
+    minute_dir = repo.store.data_dir / ("kline_etf_minute" if asset_type == "etf" else "kline_minute")
+    if deep:
+        result = scan_minute_coverage_deep(
+            minute_dir, today=cn_today(), now_hm=(now.hour, now.minute), limit=limit,
+        )
+    else:
+        tracked = None
+        if asset_type == "etf" and not symbols:
+            from app.tickflow.pools import get_pool
 
-        tracked = set(get_pool("watchlist")) & repo.get_etf_symbol_set()
-    result = scan_minute_gaps(
-        repo.store.data_dir / ("kline_etf_minute" if asset_type == "etf" else "kline_minute"),
-        tracked=tracked,
-        today=cn_today(),
-        now_hm=(now.hour, now.minute),
-        symbols=[s.strip() for s in symbols.split(",") if s.strip()] if symbols else None,
-        dates=[d.strip() for d in dates.split(",") if d.strip()] if dates else None,
-        limit=limit,
-    )
+            tracked = set(get_pool("watchlist")) & repo.get_etf_symbol_set()
+        result = scan_minute_gaps(
+            minute_dir,
+            tracked=tracked,
+            today=cn_today(),
+            now_hm=(now.hour, now.minute),
+            symbols=[s.strip() for s in symbols.split(",") if s.strip()] if symbols else None,
+            dates=[d.strip() for d in dates.split(",") if d.strip()] if dates else None,
+            limit=limit,
+        )
     if not symbols:
         from app.api.data import invalidate_data_cache
 

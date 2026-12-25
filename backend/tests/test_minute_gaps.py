@@ -208,6 +208,89 @@ def test_partial_day_with_activity_or_unknown_fields_keeps_gap(tmp_path, activit
     assert r["inactive_symbol_days"] == 0
 
 
+# ---------- 深度体检 scan_minute_coverage_deep ----------
+
+def _write_daily_multi(daily_dir: Path, trade_date: str, rows: list[tuple[str, float]]) -> None:
+    part = daily_dir / f"date={trade_date}" / "part.parquet"
+    part.parent.mkdir(parents=True, exist_ok=True)
+    pl.DataFrame({
+        "symbol": [s for s, _ in rows],
+        "volume": [v for _, v in rows],
+        "amount": [v * 10 for _, v in rows],
+    }).write_parquet(part)
+
+
+def test_deep_scan_marks_missing_and_incomplete_days(tmp_path):
+    """深度口径: 日线活跃标的为期望集合, 分钟分区缺失/标的缺席/不完整都算异常。"""
+    from app.services.minute_gaps import scan_minute_coverage_deep
+
+    minute_dir, daily_dir = tmp_path / "kline_minute", tmp_path / "kline_daily"
+    # 10-20: B.SZ 只有半天 → incomplete; C.SZ 日线零成交不计入活跃期望
+    _write_partition(minute_dir, "2026-10-20", _full_day("A.SZ") + _full_day("B.SZ")[:100])
+    # 10-21: 全覆盖 → ok
+    _write_partition(minute_dir, "2026-10-21", _full_day("A.SZ") + _full_day("B.SZ"))
+    # 10-22: 有日线无分钟分区 → 整日 missing
+    _write_daily_multi(daily_dir, "2026-10-20", [("A.SZ", 100), ("B.SZ", 100), ("C.SZ", 0)])
+    _write_daily_multi(daily_dir, "2026-10-21", [("A.SZ", 100), ("B.SZ", 100)])
+    _write_daily_multi(daily_dir, "2026-10-22", [("A.SZ", 100), ("B.SZ", 100)])
+
+    r = scan_minute_coverage_deep(minute_dir, today=_BJ, now_hm=(20, 0))
+
+    assert r["mode"] == "deep"
+    assert r["range"] == {"from": "2026-10-20", "to": "2026-10-22"}
+    assert r["scanned_dates"] == 3
+    days = {d["date"]: d for d in r["days"]}
+    assert days["2026-10-20"]["status"] == "incomplete"
+    assert days["2026-10-20"]["absent"] == 0
+    assert days["2026-10-20"]["incomplete_symbols"] == 1
+    assert days["2026-10-20"]["missing_bars"] == 240 - 100
+    assert days["2026-10-21"]["status"] == "ok"
+    assert days["2026-10-22"]["status"] == "missing"
+    assert days["2026-10-22"]["absent"] == 2
+    assert days["2026-10-22"]["minute_symbols"] == 0
+    # gaps 只列「有数据但不完整」的标的行, 缺席标的只进 days 汇总
+    assert [(g["symbol"], g["date"]) for g in r["gaps"]] == [("B.SZ", "2026-10-20")]
+
+
+def test_deep_scan_counts_absent_symbols_in_days(tmp_path):
+    """日线活跃但分钟分区完全没有的标的, 按日计数不逐行铺 gaps。"""
+    from app.services.minute_gaps import scan_minute_coverage_deep
+
+    minute_dir, daily_dir = tmp_path / "kline_minute", tmp_path / "kline_daily"
+    _write_partition(minute_dir, "2026-10-20", _full_day("A.SZ"))
+    _write_daily_multi(daily_dir, "2026-10-20", [("A.SZ", 100), ("B.SZ", 100), ("D.SZ", 100)])
+
+    r = scan_minute_coverage_deep(minute_dir, today=_BJ, now_hm=(20, 0))
+
+    day = r["days"][0]
+    assert day["status"] == "incomplete"
+    assert day["absent"] == 2
+    assert day["incomplete_symbols"] == 0
+    assert r["gaps"] == []
+
+
+def test_deep_scan_without_daily_baseline_scans_nothing(tmp_path):
+    """没有日线基准就无法定义期望集合, 深度体检返回空。"""
+    from app.services.minute_gaps import scan_minute_coverage_deep
+
+    minute_dir = tmp_path / "kline_minute"
+    _write_partition(minute_dir, "2026-10-20", _full_day("A.SZ"))
+
+    r = scan_minute_coverage_deep(minute_dir, today=_BJ, now_hm=(20, 0))
+
+    assert r["days"] == []
+    assert r["scanned_dates"] == 0
+    assert r["mode"] == "deep"
+
+
+def test_deep_scan_empty_minute_dir_returns_empty(tmp_path):
+    from app.services.minute_gaps import scan_minute_coverage_deep
+
+    r = scan_minute_coverage_deep(tmp_path / "nope", today=_BJ, now_hm=(20, 0))
+    assert r["days"] == []
+    assert r["mode"] == "deep"
+
+
 # ---------- /api/kline/minute 的 local_partial 返回 ----------
 
 def _fake_req(repo):
@@ -231,7 +314,7 @@ def test_gap_api_exposes_inactive_days_without_changing_source_data(tmp_path, mo
     monkeypatch.setattr(kline_api, "cn_today", lambda: _BJ)
     repo = SimpleNamespace(store=SimpleNamespace(data_dir=tmp_path))
 
-    result = kline_api.get_minute_gaps(_fake_req(repo), symbols="002731.SZ", dates=day, limit=500)
+    result = kline_api.get_minute_gaps(_fake_req(repo), symbols="002731.SZ", dates=day, limit=500, deep=False)
 
     assert result["gaps"] == []
     assert result["complete_dates"] == []

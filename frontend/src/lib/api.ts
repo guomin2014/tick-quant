@@ -299,6 +299,22 @@ export interface MinuteKlineSession {
   rows: MinuteKlineRow[]
 }
 
+/** 深度体检的逐日覆盖条目: 日线活跃标的 vs 分钟分区覆盖 */
+export interface MinuteGapDay {
+  date: string
+  status: 'ok' | 'incomplete' | 'missing'
+  /** 日线有成交的标的数; null = 日线缺失或无法核对 */
+  daily_active: number | null
+  /** 分钟分区内有数据的标的数 */
+  minute_symbols: number
+  /** 日线活跃但分钟缺席的标的数; null = 无法核对 */
+  absent: number | null
+  /** 有分钟数据但覆盖不完整的标的数 */
+  incomplete_symbols: number
+  /** 不完整标的合计缺失分钟根数 (不含缺席标的) */
+  missing_bars: number
+}
+
 /** 分钟数据缺口体检的一行: 某标的某交易日分钟 K 不完整 */
 export interface MinuteGapRow {
   symbol: string
@@ -3536,19 +3552,23 @@ export const api = {
 
   /** 分钟数据缺口体检: 列出本地分区中分钟 K 不完整的 (标的, 交易日)。
    *  只发现不补齐 — 超出上游历史窗口的缺口补不回来, 前端据此标注。 */
-  minuteGaps: (params?: { symbols?: string[]; dates?: string[]; limit?: number; asset_type?: 'stock' | 'etf' }) => {
+  minuteGaps: (params?: { symbols?: string[]; dates?: string[]; limit?: number; asset_type?: 'stock' | 'etf'; deep?: boolean }) => {
     const q = new URLSearchParams()
     if (params?.asset_type) q.set('asset_type', params.asset_type)
     if (params?.symbols?.length) q.set('symbols', params.symbols.join(','))
     if (params?.dates?.length) q.set('dates', params.dates.join(','))
     if (params?.limit) q.set('limit', String(params.limit))
+    if (params?.deep) q.set('deep', 'true')
     const qs = q.toString()
     return request<{
       status: string
+      mode?: string
+      range?: { from: string; to: string } | null
       scanned_dates: number
       scanned_symbols: number
-      complete_dates: string[]
+      complete_dates?: string[]
       inactive_symbol_days?: number
+      days?: MinuteGapDay[]
       gaps: MinuteGapRow[]
       summary_by_date: { date: string; gap_symbols: number; missing_bars: number; expected_bars: number }[]
       truncated: boolean
