@@ -31,7 +31,7 @@ import {
   useQuoteInterval,
   useDataStatus,
 } from '@/lib/useSharedQueries'
-import { useToggleRealtimeQuotes, useUpdateQuoteInterval } from '@/lib/useSharedMutations'
+import { useToggleRealtimeQuotes, useUpdateQuoteInterval, useUpdateMinuteSnapshot } from '@/lib/useSharedMutations'
 import { MissingCapChip, routeCap, routeCapUsable, routeProviderDisplay, type RouteCapId } from '@/lib/capability-labels'
 import { QK, DAILY_DATA_QUERY_PREFIXES } from '@/lib/queryKeys'
 import { PageHeader } from '@/components/PageHeader'
@@ -263,6 +263,7 @@ export function Data() {
   }, [])
   const quoteInterval = useQuoteInterval()
   const updateInterval = useUpdateQuoteInterval()
+  const updateSnapshot = useUpdateMinuteSnapshot()
 
   const realtimeEnabled = prefs.data?.realtime_quotes_enabled ?? false
   const quoteStatus = useQuoteStatus()
@@ -764,6 +765,9 @@ export function Data() {
             showIntervalEdit={showIntervalEdit}
             onShowIntervalEdit={handleToggleIntervalEdit}
             onIntervalChange={(v) => updateInterval.mutate(v)}
+            snapshot={prefs.data}
+            snapshotLoading={prefs.isLoading}
+            onSnapshotChange={(patch) => updateSnapshot.mutate(patch)}
           />
 
           {/* 自动调度 */}

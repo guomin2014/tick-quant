@@ -2772,6 +2772,18 @@ export interface Preferences {
   daily_batch_symbols: number
   /** minute-batch 单请求标的数上限, 同时是前端分块大小 */
   minute_batch_symbols: number
+  /** 分钟K快照 (实时行情聚合临时分钟K) 总开关 */
+  minute_snapshot_enabled?: boolean
+  /** 快照范围: watchlist = demand 命中标的; all = 全部同步股票 */
+  minute_snapshot_scope?: 'watchlist' | 'all'
+  /** 定时刷新到磁盘开关 */
+  minute_snapshot_flush_enabled?: boolean
+  /** 定时刷新间隔秒数 (60~86400, 默认 600) */
+  minute_snapshot_flush_interval?: number
+  /** 程序退出时刷新到磁盘 */
+  minute_snapshot_flush_on_exit?: boolean
+  /** 每天收盘后 (15:30) 刷新到磁盘 */
+  minute_snapshot_flush_after_close?: boolean
   /** 回测/优化 worker RSS 内存上限 (GiB), 0 = 不限制 (系统设置 → 性能与内存) */
   backtest_worker_rss_limit_gib: number
   limit_ladder_monitor_enabled: boolean
@@ -3568,6 +3580,14 @@ export const api = {
     }),
   updateRealtimeQuoteScope: (cfg: Partial<Pick<Preferences, 'realtime_pull_stock' | 'realtime_pull_etf'>>) =>
     request<Partial<Preferences>>('/api/settings/preferences/realtime-quote-scope', {
+      method: 'PUT',
+      body: JSON.stringify(cfg),
+    }),
+  updateMinuteSnapshot: (cfg: Partial<Pick<Preferences,
+    'minute_snapshot_enabled' | 'minute_snapshot_scope' | 'minute_snapshot_flush_enabled'
+    | 'minute_snapshot_flush_interval' | 'minute_snapshot_flush_on_exit'
+    | 'minute_snapshot_flush_after_close'>>) =>
+    request<Partial<Preferences>>('/api/settings/preferences/minute-snapshot', {
       method: 'PUT',
       body: JSON.stringify(cfg),
     }),

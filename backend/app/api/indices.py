@@ -153,9 +153,13 @@ def get_index_minute(
     if df.is_empty() and day <= today:
         # 指数无正式分钟分区: 分钟源拉空时回退快照累积临时分钟K
         # (quote_service 按分钟聚合的指数实时快照, 与股票分时同一兜底语义)。
+        # 总开关关闭时整体隐藏 (数据留盘, 重开即恢复)。
         try:
-            from app.services import snapshot_minutes
-            snap = snapshot_minutes.frame_for(day)
+            from app.services import preferences, snapshot_minutes
+            if not preferences.get_minute_snapshot_enabled():
+                snap = pl.DataFrame()
+            else:
+                snap = snapshot_minutes.frame_for(day)
             if not snap.is_empty():
                 df = snap.filter(pl.col("symbol") == symbol)
                 if not df.is_empty():

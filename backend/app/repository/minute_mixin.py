@@ -160,8 +160,19 @@ class MinuteQueryMixin:
         return str(path) if path.exists() else None
 
     def _snapshot_minute_enabled(self, asset_type: str) -> bool:
-        """快照累积临时分钟K仅 stock 可见; 正式分区按键优先, 临时K只补缺。"""
-        return asset_type == "stock"
+        """快照累积临时分钟K仅 stock 可见; 正式分区按键优先, 临时K只补缺。
+
+        总开关 minute_snapshot_enabled 关闭时读侧整体隐藏 (数据仍留盘,
+        重新开启即恢复可见), 与写侧聚合开关同一偏好。
+        """
+        if asset_type != "stock":
+            return False
+        try:
+            from app.services import preferences
+
+            return preferences.get_minute_snapshot_enabled()
+        except Exception:  # noqa: BLE001 — 偏好读取失败时按开启处理, 不挡正式路径
+            return True
 
     def _snapshot_minute_frame(self, trade_date: date, asset_type: str, symbol_filter: pl.Expr) -> pl.DataFrame:
         """当日临时分钟K帧 (kline_minute/date=*/part.parquet.temp), 失败按无数据降级。"""

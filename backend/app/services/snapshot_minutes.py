@@ -40,19 +40,23 @@ from pathlib import Path
 
 import polars as pl
 
-from app.market_time import CN_TZ, cn_today
+from app.market_time import CN_TZ, cn_now, cn_today
 
 logger = logging.getLogger(__name__)
 
 BAR_COLUMNS = ["symbol", "datetime", "open", "high", "low", "close", "volume", "amount"]
 _MINUTE_KEYS = ["symbol", "datetime"]
 
-# 落盘节流: 读侧经内存帧实时可见, 磁盘仅作持久化, 30s 一轮足够。
+# 落盘节流: 读侧经内存帧实时可见, 磁盘仅作持久化。
+# 默认间隔由 preferences.minute_snapshot_flush_interval 决定 (默认 600s,
+# 用户可配), 此处仅作偏好读取失败时的兜底。
 _FLUSH_INTERVAL_S = 600.0
+# 收盘后落盘触发时刻 (北京时间 15:30, 与前端 MARKET_ALL_OVER 一致)。
+_AFTER_CLOSE = dtime(15, 30)
 # 临时分区保留天数: 分钟同步长期失效时兜底, 防目录无限增长。
 _KEEP_DAYS = 30
-# 累积标的上限: demand 失控时的兜底, 正常自选+订阅远小于此。
-_MAX_SYMBOLS = 2048
+# 累积标的上限: scope=all 时覆盖全市场 (~5600 股票 + 指数), 取 8192 兜底防失控。
+_MAX_SYMBOLS = 8192
 # 分钟K结束时刻标记的有效区间 (含端点): 09:31-11:30, 13:01-15:00。
 _MORNING = (dtime(9, 31), dtime(11, 30))
 _AFTERNOON = (dtime(13, 1), dtime(15, 0))
@@ -70,6 +74,8 @@ _version = 0            # 读侧缓存失效计数 (每次聚合/落盘/剔除 +
 _last_flush = 0.0
 _mem_cache: tuple[date, int, pl.DataFrame] | None = None
 _file_cache: dict[date, tuple[tuple[int, int, int], pl.DataFrame]] = {}
+# 每日收盘后落盘只触发一次的记录日
+_after_close_done: date | None = None
 
 
 def configure(data_dir) -> None:
@@ -120,7 +126,7 @@ def _migrate_legacy_locked(data_dir: Path) -> None:
 
 
 def _reset_locked() -> None:
-    global _day, _hydrated, _dirty, _version, _mem_cache, _last_flush
+    global _day, _hydrated, _dirty, _version, _mem_cache, _last_flush, _after_close_done
     _bars.clear()
     _cum.clear()
     _day = None
@@ -130,6 +136,7 @@ def _reset_locked() -> None:
     _mem_cache = None
     _file_cache.clear()
     _last_flush = 0.0
+    _after_close_done = None
 
 
 def _partition_path(day: date) -> Path | None:
@@ -152,15 +159,30 @@ def _bar_label(dt: datetime) -> datetime | None:
     return None
 
 
+def _flush_interval_s() -> float:
+    """当前定时落盘间隔 (秒); 偏好读取失败时回退默认 600s。"""
+    try:
+        from app.services import preferences
+
+        if not preferences.get_minute_snapshot_flush_enabled():
+            return float("inf")
+        return float(preferences.get_minute_snapshot_flush_interval())
+    except Exception:  # noqa: BLE001 — 配置读取失败不阻断聚合主流程
+        return _FLUSH_INTERVAL_S
+
+
 def record_batch(records, wanted, fallback_ts_ms: int) -> None:
-    """把一轮行情 records 中 demand 命中的股票聚合进当日临时分钟K。"""
+    """把一轮行情 records 按分钟聚合进当日临时分钟K。
+
+    wanted 为 None 表示不按 demand 过滤 (快照范围=全部); 集合表示只聚合命中标的。
+    """
     global _day, _hydrated, _version, _dirty, _bars, _mem_cache
-    if not wanted:
+    if wanted is not None and not wanted:
         return
     items = []
     for rec in records:
         symbol = rec.get("symbol")
-        if not symbol or symbol not in wanted:
+        if not symbol or (wanted is not None and symbol not in wanted):
             continue
         price = rec.get("last_price")
         if not isinstance(price, (int, float)) or price <= 0:
@@ -225,7 +247,7 @@ def record_batch(records, wanted, fallback_ts_ms: int) -> None:
                 bar[5] += damt
         _dirty = True
         _version += 1
-        due = _data_dir is not None and (time.monotonic() - _last_flush) >= _FLUSH_INTERVAL_S
+        due = _data_dir is not None and (time.monotonic() - _last_flush) >= _flush_interval_s()
 
     if rollover is not None:
         _write_day(rollover[0], rollover[1])
@@ -308,7 +330,7 @@ def _write_day(day: date, bars: dict) -> None:
 
 
 def flush_now() -> None:
-    """强制把当日累积落盘 (跨日滚动/服务停止时调用)。"""
+    """强制把当日累积落盘 (跨日滚动/服务停止/收盘后/定时兜底调用)。"""
     global _dirty, _version
     with _lock:
         if _data_dir is None or _day is None or not _bars:
@@ -320,6 +342,32 @@ def flush_now() -> None:
     with _lock:
         if _version == ver:
             _dirty = False
+
+
+def maybe_flush_after_close() -> None:
+    """每天收盘后 (北京时间 15:30 起) 落盘一次。
+
+    由 quote_service._poll_loop 每轮调用 (非轮询阶段线程仍存活); 配置
+    minute_snapshot_flush_after_close 关闭或当天已触发时直接返回。
+    """
+    global _after_close_done
+    try:
+        from app.services import preferences
+
+        if not preferences.get_minute_snapshot_flush_after_close():
+            return
+    except Exception:  # noqa: BLE001
+        return
+    now = cn_now()
+    today = now.date()
+    with _lock:
+        if _after_close_done == today:
+            return
+    if now.time() < _AFTER_CLOSE:
+        return
+    flush_now()
+    with _lock:
+        _after_close_done = today
 
 
 def _cleanup_retention() -> None:

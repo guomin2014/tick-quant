@@ -425,8 +425,9 @@ class QuoteService:
         else:
             logger.warning("行情服务停止时取数仍在执行，等待该轮结束后落盘")
         try:
-            from app.services import snapshot_minutes
-            snapshot_minutes.flush_now()
+            from app.services import preferences, snapshot_minutes
+            if preferences.get_minute_snapshot_flush_on_exit():
+                snapshot_minutes.flush_now()
         except Exception:  # noqa: BLE001 — 停止路径不因临时分钟K失败而中断
             pass
         self._etf_history_cache = None
@@ -824,6 +825,11 @@ class QuoteService:
                 # 管道/数据修正运行期间临时暂停取数, 防止与管道写同一批 parquet 竞态。
                 # 线程继续存活 + 分片 sleep, resume() 后即时恢复, 无需重启线程。
                 if not self._paused:
+                    try:
+                        from app.services import snapshot_minutes
+                        snapshot_minutes.maybe_flush_after_close()
+                    except Exception:  # noqa: BLE001 — 收盘落盘是增强路径, 异常不阻断轮询
+                        pass
                     phase = self._market_phase()
                     if self._should_fetch_for_phase(phase):
                         is_final = phase in {"morning_final", "close_final"}
@@ -1188,14 +1194,17 @@ class QuoteService:
         fetch_ms = (time.perf_counter() - t0) * 1000
         fetched_at = time.time() * 1000
 
-        # 快照累积临时分钟K: demand 命中的股票按分钟聚合落盘
-        # (kline_minute/date=*/part.parquet.temp), 正式分钟K同步后按标的让位;
-        # ETF 不进入分钟库; 指数无正式分钟分区, 全部同步指数都累积作分时兜底。
-        from app.services import snapshot_minutes
-        if demand_symbols:
-            snapshot_minutes.record_batch(stock_records, demand_symbols, int(fetched_at))
-        if index_records:
-            snapshot_minutes.record_batch(index_records, all_index_symbols, int(fetched_at))
+        # 快照累积临时分钟K (kline_minute/date=*/part.parquet.temp), 正式分钟K
+        # 同步后按标的让位; ETF 不进入分钟库; 指数无正式分钟分区, 全部同步指数
+        # 都累积作分时兜底。开关/范围逐轮读偏好, 保存配置立即生效。
+        from app.services import preferences, snapshot_minutes
+        if preferences.get_minute_snapshot_enabled():
+            if preferences.get_minute_snapshot_scope() == "all":
+                snapshot_minutes.record_batch(stock_records, None, int(fetched_at))
+            elif demand_symbols:
+                snapshot_minutes.record_batch(stock_records, demand_symbols, int(fetched_at))
+            if index_records:
+                snapshot_minutes.record_batch(index_records, all_index_symbols, int(fetched_at))
 
         # ---- 更新元信息 ----
         with self._lock:

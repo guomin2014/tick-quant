@@ -17,6 +17,18 @@ export function useToggleRealtimeQuotes() {
   })
 }
 
+/** 更新分钟K快照配置 — Data 页实时行情卡片 */
+export function useUpdateMinuteSnapshot() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: (patch: Parameters<typeof api.updateMinuteSnapshot>[0]) =>
+      api.updateMinuteSnapshot(patch),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: QK.preferences })
+    },
+  })
+}
+
 /** 更新行情轮询间隔 — Layout / Data 共用 */
 export function useUpdateQuoteInterval() {
   const qc = useQueryClient()

@@ -686,6 +686,7 @@ def get_preferences() -> dict:
         "index_daily_batch_size": preferences.get_index_daily_batch_size(),
         "daily_batch_symbols": preferences.get_daily_batch_symbols(),
         "minute_batch_symbols": preferences.get_minute_batch_symbols(),
+        **preferences.get_minute_snapshot_config(),
         "backtest_worker_rss_limit_gib": preferences.get_backtest_worker_rss_limit_gib(),
         "watchlist_columns": preferences.get_watchlist_columns(),
         "screener_result_columns": preferences.get_screener_result_columns(),
@@ -1444,6 +1445,29 @@ def update_realtime_quote_scope(req: RealtimeQuoteScopePrefs) -> dict:
     from app.services import preferences
     cfg = req.model_dump(exclude_none=True)
     return preferences.set_realtime_quote_scope(cfg)
+
+
+class MinuteSnapshotPrefs(BaseModel):
+    """分钟K快照配置；各字段可独立更新，未传(None)的键保持不变。"""
+
+    minute_snapshot_enabled: bool | None = None
+    minute_snapshot_scope: str | None = None
+    minute_snapshot_flush_enabled: bool | None = None
+    minute_snapshot_flush_interval: int | None = None
+    minute_snapshot_flush_on_exit: bool | None = None
+    minute_snapshot_flush_after_close: bool | None = None
+
+
+@router.put("/preferences/minute-snapshot")
+def update_minute_snapshot(req: MinuteSnapshotPrefs) -> dict:
+    """保存分钟K快照偏好 (实时行情聚合的临时分钟K)。保存后立即生效:
+
+    读侧 minute_mixin / index minute 兜底与写侧 quote_service 每轮读
+    preferences.load() 签名, 无需重启; flush 周期/开关由 snapshot_minutes
+    后台线程在下一次检查时生效。
+    """
+    from app.services import preferences
+    return preferences.set_minute_snapshot_config(req.model_dump(exclude_none=True))
 
 
 class AssistantAutoApproveIn(BaseModel):

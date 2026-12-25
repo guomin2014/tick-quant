@@ -553,6 +553,81 @@ def set_minute_batch_symbols(size: int) -> int:
     return size
 
 
+# ===== 分钟K快照 (实时行情聚合的临时分钟K, 分时图兜底) =====
+# 快照由 quote_service 每轮实时快照聚合, 写 kline_minute/date=*/part.parquet.temp;
+# 正式分钟K同步成功后按标的剔除。以下配置逐轮即时读取, 保存后立即生效。
+MINUTE_SNAPSHOT_SCOPES = ("watchlist", "all")
+
+
+def get_minute_snapshot_enabled() -> bool:
+    """是否把实时行情快照聚合为临时分钟K。默认开启 (与既有行为一致)。"""
+    return bool(load().get("minute_snapshot_enabled", True))
+
+
+def get_minute_snapshot_scope() -> str:
+    """快照范围: watchlist = demand 命中标的 (自选+订阅详情); all = 全部同步股票。"""
+    raw = str(load().get("minute_snapshot_scope", "watchlist") or "watchlist").lower()
+    return raw if raw in MINUTE_SNAPSHOT_SCOPES else "watchlist"
+
+
+def get_minute_snapshot_flush_enabled() -> bool:
+    """是否按间隔把临时分钟K落盘 (读侧本就走内存, 仅影响崩溃持久化频率)。默认开启。"""
+    return bool(load().get("minute_snapshot_flush_enabled", True))
+
+
+def get_minute_snapshot_flush_interval() -> int:
+    """定时落盘间隔秒数。默认 600, 范围 [60, 86400]。"""
+    raw = load().get("minute_snapshot_flush_interval", 600)
+    try:
+        seconds = int(raw)
+    except (TypeError, ValueError):
+        seconds = 600
+    return max(60, min(86400, seconds))
+
+
+def get_minute_snapshot_flush_on_exit() -> bool:
+    """程序退出时落盘一次。默认开启。"""
+    return bool(load().get("minute_snapshot_flush_on_exit", True))
+
+
+def get_minute_snapshot_flush_after_close() -> bool:
+    """每天收盘后 (15:30 北京时间) 落盘一次。默认开启。"""
+    return bool(load().get("minute_snapshot_flush_after_close", True))
+
+
+def get_minute_snapshot_config() -> dict:
+    return {
+        "minute_snapshot_enabled": get_minute_snapshot_enabled(),
+        "minute_snapshot_scope": get_minute_snapshot_scope(),
+        "minute_snapshot_flush_enabled": get_minute_snapshot_flush_enabled(),
+        "minute_snapshot_flush_interval": get_minute_snapshot_flush_interval(),
+        "minute_snapshot_flush_on_exit": get_minute_snapshot_flush_on_exit(),
+        "minute_snapshot_flush_after_close": get_minute_snapshot_flush_after_close(),
+    }
+
+
+def set_minute_snapshot_config(cfg: dict) -> dict:
+    """校验并保存分钟K快照配置; 未提供的键保持不变, 非法值回退默认/范围。"""
+    updates: dict = {}
+    if "minute_snapshot_enabled" in cfg:
+        updates["minute_snapshot_enabled"] = bool(cfg["minute_snapshot_enabled"])
+    if "minute_snapshot_scope" in cfg:
+        scope = str(cfg["minute_snapshot_scope"] or "watchlist").lower()
+        updates["minute_snapshot_scope"] = scope if scope in MINUTE_SNAPSHOT_SCOPES else "watchlist"
+    for key in ("minute_snapshot_flush_enabled", "minute_snapshot_flush_on_exit", "minute_snapshot_flush_after_close"):
+        if key in cfg:
+            updates[key] = bool(cfg[key])
+    if "minute_snapshot_flush_interval" in cfg:
+        try:
+            seconds = int(cfg["minute_snapshot_flush_interval"])
+        except (TypeError, ValueError):
+            seconds = 600
+        updates["minute_snapshot_flush_interval"] = max(60, min(86400, seconds))
+    if updates:
+        save(updates)
+    return get_minute_snapshot_config()
+
+
 # ===== 回测/优化 worker RSS 上限 (GiB) =====
 # 环境变量 TICK_WORKER_RSS_LIMIT_BYTES 仍是更高优先级的部署级覆盖 (见
 # app/backtest/worker.py 的解析顺序); 这里只承接设置页的界面化配置。
