@@ -331,7 +331,14 @@ export function Regime() {
       <header className="regime-heading">
         <div className="regime-heading-copy">
           <h1>市场环境</h1>
-          {latest && <p><CalendarDays aria-hidden="true" /> <time dateTime={latest.date}>{latest.date}</time>盘后</p>}
+          {latest && (
+            <p className="whitespace-nowrap">
+              <CalendarDays aria-hidden="true" />
+              <time dateTime={latest.date}>{latest.date}</time>
+              <span>盘后</span>
+              {mainline.data?.filter?.exclude_st !== false && <span className="text-warning">（涨跌停 / 封板率 已剔除 ST）</span>}
+            </p>
+          )}
         </div>
         <button type="button" onClick={handleRecompute} disabled={recomputing} className="regime-action">
           {recomputing ? <Loader2 aria-hidden="true" className="size-4 animate-spin" /> : <RefreshCw aria-hidden="true" className="size-4" />}
