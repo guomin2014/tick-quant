@@ -174,6 +174,39 @@ def _apply_limit_pool_overlay(
                     r["sealed_vol"] = vol
 
 
+def _first_limit_times(repo, df: "pl.DataFrame", as_of: date, is_down: bool, status_main: str, status_broken: str) -> "pl.DataFrame":
+    """触及涨跌停价的股票首次时间 (HH:MM), 由当日分钟K回推; 无分钟数据返回空表。"""
+    import polars as pl
+
+    price_col = "limit_down_price" if is_down else "limit_up_price"
+    touch_col = "low" if is_down else "high"
+    if "symbol" not in df.columns or price_col not in df.columns:
+        return pl.DataFrame()
+    targets = (
+        df.filter(pl.col("status").is_in([status_main, status_broken]))
+        .select("symbol", pl.col(price_col).alias("_limit_price"))
+        .drop_nulls()
+    )
+    if targets.is_empty():
+        return pl.DataFrame()
+    try:
+        bars = repo.get_minute_for_backtest(targets["symbol"].to_list(), [as_of])
+    except Exception:
+        logger.debug("首次涨跌停时间分钟K读取失败", exc_info=True)
+        return pl.DataFrame()
+    if bars.is_empty() or not {"symbol", "datetime", touch_col}.issubset(bars.columns):
+        return pl.DataFrame()
+    joined = bars.join(targets, on="symbol", how="inner")
+    touch = pl.col(touch_col) <= pl.col("_limit_price") if is_down else pl.col(touch_col) >= pl.col("_limit_price")
+    return (
+        joined.filter(touch)
+        .group_by("symbol")
+        .agg(pl.col("datetime").min().alias("_first_dt"))
+        .with_columns(pl.col("_first_dt").dt.strftime("%H:%M").alias("first_limit_time"))
+        .select("symbol", "first_limit_time")
+    )
+
+
 def _safe_ext_value(value: Any) -> Any:
     if isinstance(value, float) and not math.isfinite(value):
         return None
@@ -1465,6 +1498,13 @@ def limit_ladder(
 
     df = df.with_columns(_one_word_limit_expr(status_main, df.columns).alias("is_one_word"))
 
+    # 首次触及涨跌停时间 (分钟K回推, 失败静默留空)
+    first_times = _first_limit_times(repo, df, as_of, is_down, status_main, status_broken)
+    if first_times.is_empty():
+        df = df.with_columns(pl.lit(None).alias("first_limit_time"))
+    else:
+        df = df.join(first_times, on="symbol", how="left")
+
     # 动态 JOIN 扩展数据
     ext_specs = _parse_ext_columns(ext_columns) if ext_columns else []
     ext_col_names: list[str] = []
@@ -1523,8 +1563,31 @@ def limit_ladder(
                     except Exception:
                         pass
 
+    # 涨停概念分组: 读取 ext_limit_up_concept 扩展数据, 按 symbol 聚合 concept 为数组
+    # 供前端"按概念分组"功能使用 (limit_up_concepts 字段)
+    limit_up_concepts_map: dict[str, list[str]] = {}
+    try:
+        from app.api.ext_data import _read_ext_dataframe
+        from app.services.ext_data import ExtConfigStore
+
+        ext_store = ExtConfigStore(repo.store.data_dir)
+        limit_up_cfg = ext_store.get("ext_limit_up_concept")
+        if limit_up_cfg:
+            ext_df, _ = _read_ext_dataframe(limit_up_cfg, repo.store.data_dir)
+            if not ext_df.is_empty() and "symbol" in ext_df.columns and "concept" in ext_df.columns:
+                # 按 symbol 聚合 concept, 去重并保持顺序
+                for row in ext_df.select(["symbol", "concept"]).iter_rows():
+                    symbol, concept = row
+                    if symbol and concept:
+                        concepts = limit_up_concepts_map.setdefault(symbol, [])
+                        concept_str = str(concept).strip()
+                        if concept_str and concept_str not in concepts:
+                            concepts.append(concept_str)
+    except Exception:
+        pass  # 扩展数据不可用时静默跳过, 不影响梯队主功能
+
     # 选择输出列
-    cols = ["symbol", "name", "close", "change_pct", "boards", "status", consec_col, "sealed_status", "sealed_vol", "is_one_word"] + ext_col_names
+    cols = ["symbol", "name", "close", "change_pct", "boards", "status", consec_col, "sealed_status", "sealed_vol", "is_one_word", "first_limit_time"] + ext_col_names
     df = df.select([c for c in cols if c in df.columns])
     # 排序: boards 降序, status 按主状态→炸/翘→断/止
     status_order = pl.when(pl.col("status") == status_main).then(0)
@@ -1537,6 +1600,10 @@ def limit_ladder(
         for k, v in list(r.items()):
             if isinstance(v, float) and not math.isfinite(v):
                 r[k] = None
+        # 注入涨停概念分组数据 (供前端"按概念分组"功能使用)
+        symbol = r.get("symbol")
+        if symbol and symbol in limit_up_concepts_map:
+            r["limit_up_concepts"] = limit_up_concepts_map[symbol]
 
     # ── fuyao 涨跌停池兜底 (depth5 sealed 未就绪时才拉取, 避免热路径远程调用) ──
     pool_state = None

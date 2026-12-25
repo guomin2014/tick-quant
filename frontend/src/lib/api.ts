@@ -1583,11 +1583,17 @@ export interface LimitLadderStock {
   change_pct?: number | null
   consecutive_limit_ups?: number | null
   consecutive_limit_downs?: number | null
+  /** 该股在梯队中的板数 (limit=连板数, broken/failed=晋级板数) */
+  boards?: number | null
   status?: 'limit_up' | 'broken' | 'failed' | 'limit_down' | 'recovery' | null
   /** 五档 sealed: real=真封板, fake=假涨停(已归炸板), pending=待确认, null=降级/无能力 */
   sealed_status?: 'real' | 'fake' | 'pending' | null
   /** 封单量(买一/卖一量), 仅真封板有值 */
   sealed_vol?: number | null
+  /** 首次触及涨停/跌停时间 (HH:MM, 分钟K回推; 无分钟数据时为空) */
+  first_limit_time?: string | null
+  /** 涨停概念/涨停原因标签 (概念分组数据源; 独立于股票自身 ext 概念, 接口未就绪时为空) */
+  limit_up_concepts?: string[] | null
   /** 最终状态为涨跌停且当天开高低收四价相同 */
   is_one_word?: boolean
 }

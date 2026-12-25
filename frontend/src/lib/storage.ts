@@ -148,6 +148,9 @@ export const storage = {
   /** 连板梯队 概念/行业 显示开关 */
   limitLadderShowExt:   kv<{ concept: boolean; industry: boolean }>('limit-ladder-show-ext'),
 
+  /** 连板梯队 分组方式: none=按板数梯队, concept/industry=按概念/行业分组 */
+  limitLadderGroupBy:   kv<'none' | 'concept' | 'industry'>('limit-ladder-group-by'),
+
   /** 连板梯队 涨停/跌停 切换方向 */
   limitLadderDirection: kv<'up' | 'down'>('limit-ladder-direction'),
 

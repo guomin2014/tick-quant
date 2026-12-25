@@ -18,6 +18,7 @@ import { useTheme } from '@/lib/theme'
 import { useCapabilities, usePreferences } from '@/lib/useSharedQueries'
 import { SealedBadge } from '@/components/SealedBadge'
 import { useDialogBackdrop } from '@/lib/useDialogBackdrop'
+import { toast } from '@/components/Toast'
 import type { ExtColumnDisplayConfig } from '@/lib/watchlist-columns'
 
 // ===== Ext 字段配置 =====
@@ -92,9 +93,19 @@ function resolveExtFields(fields: ExtFieldConfig, showConcept: boolean, showIndu
   }
 }
 
-export function buildExtColumnsParam(fields: ExtFieldConfig): string | undefined {
-  const parts = [...new Set([fields.concept?.field, fields.industry?.field].filter(Boolean))]
+export function buildExtColumnsParam(fields: ExtFieldConfig, extraFields: (string | undefined)[] = []): string | undefined {
+  const parts = [...new Set([fields.concept?.field, fields.industry?.field, ...extraFields].filter(Boolean))]
   return parts.length > 0 ? parts.join(',') : undefined
+}
+
+/** 分组维度: none=板数梯队, concept/industry=按概念/行业分组 */
+type LadderGroupBy = 'none' | 'concept' | 'industry'
+
+/** 行业分组兜底字段 (与监控中心 ext 预设同源); 概念分组改用 limit_up_concepts, 不走股票 ext 概念 */
+const DEFAULT_GROUP_FIELD_INDUSTRY = 'ext_hy_ths.所属同花顺行业'
+
+function groupIndustryField(fields: ExtFieldConfig): string {
+  return fields.industry?.field || DEFAULT_GROUP_FIELD_INDUSTRY
 }
 
 /** 从 stock row 中取出 ext 字段值，按配置渲染 */
@@ -120,6 +131,32 @@ function getExtTags(stock: LimitLadderStock, item?: ExtFieldItem): string[] {
   return hiddenIndices?.length
     ? sliced.filter((_, i) => !hiddenIndices.includes(i))
     : sliced
+}
+
+/** 分组用标签: 概念=涨停概念(独立数据源), 行业=ext 行业; 不受展示裁剪影响, 行业只取一级 */
+function getGroupTags(stock: LimitLadderStock, kind: 'concept' | 'industry', fields: ExtFieldConfig): string[] {
+  if (kind === 'concept') {
+    const raw: unknown = stock.limit_up_concepts
+    const list: unknown[] = Array.isArray(raw) ? raw : typeof raw === 'string' ? raw.split(/[;；、,，]/) : []
+    return [...new Set(list.map(s => String(s).trim()).filter(Boolean))]
+  }
+
+  const field = groupIndustryField(fields)
+  const key = field.replace('.', '__')
+  const v = (stock as unknown as Record<string, unknown>)[key]
+  if (v == null) return []
+  const str = String(v).trim()
+  if (!str) return []
+
+  const cfg = fields.industry?.display
+  if (cfg?.displayMode === 'text') return [str]
+  const sep = cfg?.separator?.trim()
+  const tags = sep
+    ? str.split(sep)
+    : str.split(/[;；、,，]/)
+  // 只取一级行业: "种植业与林业-种子生产" → "种植业与林业"
+  const level1Tags = tags.map(s => s.trim().split('-')[0].trim()).filter(Boolean)
+  return [...new Set(level1Tags)]
 }
 
 // ===== 方向(涨停/跌停) =====
@@ -223,7 +260,7 @@ function useSealedDegrade(asOf: string, latestDate: string | undefined, sealedRe
 
 // ===== 单只股票卡片 =====
 
-const StockCard = React.memo(function StockCard({ stock, extFields, direction, sealMode, monitored, monitorRule, onMonitorChange, hasDepth, onClick, onDimensionClick, active }: {
+const StockCard = React.memo(function StockCard({ stock, extFields, direction, sealMode, monitored, monitorRule, onMonitorChange, hasDepth, onClick, onDimensionClick, active, showBoardBadge = true }: {
   stock: LimitLadderStock
   extFields: ExtFieldConfig
   direction: Direction
@@ -236,6 +273,8 @@ const StockCard = React.memo(function StockCard({ stock, extFields, direction, s
   onDimensionClick: (kind: DimensionKind, value: string, sourceField?: string) => void
   /** 正在 K 线弹窗预览中 → 高亮卡片 */
   active?: boolean
+  /** 分组视图展示板数徽标; 板数梯队模式隐藏 (板数已在分组头) */
+  showBoardBadge?: boolean
 }) {
   const [showMonitorMenu, setShowMonitorMenu] = useState(false)
   const [menuAnchor, setMenuAnchor] = useState<DOMRect | null>(null)
@@ -252,8 +291,9 @@ const StockCard = React.memo(function StockCard({ stock, extFields, direction, s
   const conceptLayout = extFields.concept?.display?.tagLayout ?? 'horizontal'
   const industryLayout = extFields.industry?.display?.tagLayout ?? 'horizontal'
 
-  // 连板数: 按 direction 选字段
+  // 连板数: 按 direction 选字段; boards 为后端统一板数 (分组视图也展示)
   const consecNum = direction === 'down' ? stock.consecutive_limit_downs : stock.consecutive_limit_ups
+  const boardNum = stock.boards ?? consecNum ?? 0
   // badgeText 可能是函数(涨跌停共用 status 如 failed/broken)
   const badgeText = typeof style.badgeText === 'function' ? style.badgeText(direction) : style.badgeText
 
@@ -331,10 +371,20 @@ const StockCard = React.memo(function StockCard({ stock, extFields, direction, s
         {tag && (
           <span className={`shrink-0 text-[9px] px-1 py-px rounded-full border leading-none ${tag.cls}`}>{tag.label}</span>
         )}
+        {showBoardBadge && boardNum > 0 && (
+          <span className={`shrink-0 rounded-sm border px-1 py-px text-[9px] font-medium leading-none ${
+            direction === 'down'
+              ? 'border-bear/25 bg-bear/10 text-bear'
+              : 'border-bull/25 bg-bull/10 text-bull'
+          }`}>{tierLabel(boardNum, direction)}</span>
+        )}
       </div>
       {/* 代码 + 数字行 */}
       <div className="flex items-center gap-1.5 w-full">
         <span className={`${style.codeCls} font-mono text-[10px] tracking-tight`}>{code}</span>
+        {stock.first_limit_time && (
+          <span className="text-[9px] text-muted/70 tabular-nums" title={direction === 'down' ? '首次跌停时间' : '首次涨停时间'}>{stock.first_limit_time}</span>
+        )}
         <span className="ml-auto flex items-center gap-1">
           {!isLimitHit ? (
             <span className={`text-[10px] font-semibold tabular-nums ${priceColorClass(stock.change_pct)}`}>
@@ -987,6 +1037,20 @@ function sortLadderStocks(
     })
 }
 
+/** 分组视图专用排序: 先按连板数降序, 再按涨停时间升序 (无时间排末尾) */
+function sortLadderStocksByGroup(stocks: LimitLadderStock[]): LimitLadderStock[] {
+  return [...stocks].sort((a, b) => {
+    // 1. 连板数降序
+    const boardsA = a.boards ?? 0
+    const boardsB = b.boards ?? 0
+    if (boardsA !== boardsB) return boardsB - boardsA
+    // 2. 涨停时间升序 (HH:MM 格式直接字符串比较; 空值排末尾)
+    const timeA = a.first_limit_time ?? '99:99'
+    const timeB = b.first_limit_time ?? '99:99'
+    return timeA.localeCompare(timeB)
+  })
+}
+
 function TierGroup({ tier, defaultOpen, extFields, filterKeys, bf, onStockClick, selectedTag, onSelectTag, onDimensionClick, direction, sealMode, monitoredSymbols, ladderRules, onMonitorChange, hasDepth, activeSymbol }: {
   tier: LimitLadderTier
   defaultOpen: boolean
@@ -1149,6 +1213,78 @@ function TierGroup({ tier, defaultOpen, extFields, filterKeys, bf, onStockClick,
             )}
             <div className="grid grid-cols-[repeat(auto-fill,minmax(140px,1fr))] gap-3 px-3 pb-3">
               {tier.stocks.map(s => (
+                <StockCard
+                  key={`${s.symbol}-${s.status}`}
+                  stock={s}
+                  extFields={extFields}
+                  direction={direction}
+                  sealMode={sealMode}
+                  monitored={monitoredSymbols.has(s.symbol)}
+                  monitorRule={ladderRules.get(s.symbol)}
+                  onMonitorChange={onMonitorChange}
+                  hasDepth={hasDepth}
+                  onClick={onStockClick}
+                  onDimensionClick={onDimensionClick}
+                  active={activeSymbol === s.symbol}
+                  showBoardBadge={false}
+                />
+              ))}
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+    </motion.div>
+  )
+}
+
+// ===== 概念/行业分组 =====
+
+function DimensionGroup({ tag, stocks, kind, defaultOpen, extFields, direction, sealMode, monitoredSymbols, ladderRules, onMonitorChange, hasDepth, onStockClick, onDimensionClick, activeSymbol }: {
+  tag: string
+  stocks: LimitLadderStock[]
+  kind: 'concept' | 'industry'
+  defaultOpen: boolean
+  extFields: ExtFieldConfig
+  direction: Direction
+  sealMode: 'vol' | 'amount'
+  monitoredSymbols: Set<string>
+  ladderRules: Map<string, MonitorRule>
+  onMonitorChange: () => void
+  hasDepth: boolean
+  onStockClick: (symbol: string, name?: string) => void
+  onDimensionClick: (kind: DimensionKind, value: string, sourceField?: string) => void
+  activeSymbol?: string | null
+}) {
+  const [open, setOpen] = useState(defaultOpen)
+  const maxBoards = stocks.reduce((m, s) => Math.max(m, s.boards ?? 0), 0)
+  const labelCls = kind === 'concept' ? 'text-yellow-500' : 'text-blue-400'
+  return (
+    <motion.div
+      initial={{ opacity: 0, y: 8 }}
+      animate={{ opacity: 1, y: 0 }}
+      className="border-l-2 border-border rounded-r-lg bg-surface/50"
+    >
+      <button
+        onClick={() => setOpen(v => !v)}
+        className="w-full flex items-center gap-2 px-3 py-2 hover:bg-surface/80 transition-colors"
+      >
+        <span className={`text-sm font-bold ${labelCls}`}>{tag}</span>
+        <span className="text-xs text-muted tabular-nums">
+          {stocks.length}只{maxBoards > 0 ? ` · 最高${tierLabel(maxBoards, direction)}` : ''}
+        </span>
+        <ChevronDown className={`h-3.5 w-3.5 ml-auto text-muted transition-transform ${open ? 'rotate-180' : ''}`} />
+      </button>
+      <AnimatePresence>
+        {open && (
+          <motion.div
+            initial={{ height: 0, opacity: 0 }}
+            animate={{ height: 'auto', opacity: 1 }}
+            exit={{ height: 0, opacity: 0 }}
+            transition={{ duration: 0.15 }}
+            className="overflow-hidden"
+          >
+            <div className="grid grid-cols-[repeat(auto-fill,minmax(140px,1fr))] gap-3 px-3 pb-3">
+              {stocks.map(s => (
                 <StockCard
                   key={`${s.symbol}-${s.status}`}
                   stock={s}
@@ -1480,8 +1616,10 @@ function LimitLadderView({ search }: { search: string }) {
   const [filterKeys, setFilterKeys] = useState<Set<FilterKey>>(() => entryDirection ? defaultFilterKeys(entryDirection) : loadFilterKeys())
   const [extFields, setExtFields] = useState<ExtFieldConfig>(loadExtFields)
   const [showExtConfig, setShowExtConfig] = useState(false)
-  const [showConcept, setShowConcept] = useState(() => storage.limitLadderShowExt.get({ concept: true, industry: true }).concept)
-  const [showIndustry, setShowIndustry] = useState(() => storage.limitLadderShowExt.get({ concept: true, industry: true }).industry)
+  const [showExt] = useState(() => storage.limitLadderShowExt.get({ concept: true, industry: true }))
+  const [groupBy, setGroupBy] = useState<LadderGroupBy>(() => storage.limitLadderGroupBy.get('none'))
+  const groupByRef = useRef<LadderGroupBy>('none')
+  const limitConceptsRef = useRef(false)
 
   // 连板梯队封单监控规则 (type=ladder): {symbol → rule} 映射
   const { data: monitorRulesData, refetch: refetchMonitorRules } = useQuery({
@@ -1510,20 +1648,18 @@ function LimitLadderView({ search }: { search: string }) {
     storage.limitLadderBoard.set([...defaults])
   }, [])
 
-  const toggleConcept = useCallback(() => {
-    setShowConcept(prev => {
-      const next = !prev
-      storage.limitLadderShowExt.set({ concept: next, industry: showIndustry })
+  const selectGroup = useCallback((kind: 'concept' | 'industry') => {
+    // 概念分组依赖涨停概念数据; 当前日期没有任何涨停概念时直接提示, 不进入空分组
+    if (kind === 'concept' && groupByRef.current !== 'concept' && !limitConceptsRef.current) {
+      toast('该日期暂无涨停概念分组')
+      return
+    }
+    setGroupBy(prev => {
+      const next: LadderGroupBy = prev === kind ? 'none' : kind
+      storage.limitLadderGroupBy.set(next)
       return next
     })
-  }, [showIndustry])
-  const toggleIndustry = useCallback(() => {
-    setShowIndustry(prev => {
-      const next = !prev
-      storage.limitLadderShowExt.set({ concept: showConcept, industry: next })
-      return next
-    })
-  }, [showConcept])
+  }, [])
   const [previewSymbol, setPreviewSymbol] = useState<string | null>(null)
   const [previewName, setPreviewName] = useState('')
   const [previewNavList, setPreviewNavList] = useState<NavItem[]>([])
@@ -1548,7 +1684,11 @@ function LimitLadderView({ search }: { search: string }) {
     storage.limitLadderExtFields.set(f)
   }, [])
 
-  const extColumnsParam = useMemo(() => buildExtColumnsParam(extFields), [extFields])
+  // 分组字段始终随请求取回 (行业分组不依赖用户先配置展示字段; 概念分组用 limit_up_concepts)
+  const extColumnsParam = useMemo(
+    () => buildExtColumnsParam(extFields, [groupIndustryField(extFields)]),
+    [extFields],
+  )
 
   const { data, isLoading, isError, refetch, isFetching } = useQuery({
     // key 必须拍平 (spread 展开): key[0] 为字符串 'limit-ladder' 才能被 SSE 前缀失效
@@ -1575,20 +1715,61 @@ function LimitLadderView({ search }: { search: string }) {
 
   // 单源: 梯队按展示同款过滤+排序一次 (监控优先 → 状态 → 封单量),
   // 卡片渲染(TierGroup)与切股导航(ladderNavItems)共用, 避免每 tick 二次排序。
-  const resolvedExtFields = useMemo(
-    () => resolveExtFields(extFields, showConcept, showIndustry),
-    [extFields, showConcept, showIndustry],
-  )
+  const resolvedExtFields = useMemo(() => {
+    const base = resolveExtFields(extFields, showExt.concept, showExt.industry)
+    // 分组视图隐藏对应维度标签, 避免与分组名重复 (概念分组标签=涨停概念, 非股票 ext 概念)
+    if (groupBy === 'concept') base.concept = undefined
+    if (groupBy === 'industry') base.industry = undefined
+    return base
+  }, [extFields, showExt, groupBy])
   const sortedTiers = useMemo(
     () => tiers.map(t => ({ ...t, stocks: sortLadderStocks(t.stocks, { monitoredSymbols, sealMode, selectedTag, extFields: resolvedExtFields }) })),
     [tiers, monitoredSymbols, sealMode, selectedTag, resolvedExtFields],
   )
+  groupByRef.current = groupBy
+  limitConceptsRef.current = sortedTiers.some(t => t.stocks.some(s => getGroupTags(s, 'concept', extFields).length > 0))
 
-  // 切股导航列表: 由 sortedTiers 展平 (顺序 = 卡片展示顺序)
-  const ladderNavItems = useMemo(
-    () => toNavItems(sortedTiers.flatMap(t => t.stocks)),
-    [sortedTiers],
-  )
+  // 概念/行业分组: 同一股票可命中多个标签时在每个分组各出现一次; 无标签归入「未分类」
+  const dimensionGroups = useMemo(() => {
+    if (groupBy === 'none') return [] as { tag: string; stocks: LimitLadderStock[] }[]
+    const map = new Map<string, LimitLadderStock[]>()
+    const uncategorized: LimitLadderStock[] = []
+    for (const t of sortedTiers) {
+      for (const s of t.stocks) {
+        const tags = getGroupTags(s, groupBy, extFields)
+        if (tags.length === 0) {
+          uncategorized.push(s)
+          continue
+        }
+        for (const tag of tags) {
+          const arr = map.get(tag)
+          if (arr) arr.push(s)
+          else map.set(tag, [s])
+        }
+      }
+    }
+    const groups = [...map.entries()]
+      .map(([tag, stocks]) => ({ tag, stocks: sortLadderStocksByGroup(stocks) }))
+      .sort((a, b) => b.stocks.length - a.stocks.length || a.tag.localeCompare(b.tag, 'zh'))
+    if (uncategorized.length > 0) {
+      groups.push({ tag: '未分类', stocks: sortLadderStocksByGroup(uncategorized) })
+    }
+    return groups
+  }, [groupBy, sortedTiers, extFields, monitoredSymbols, sealMode, resolvedExtFields])
+
+  // 切股导航列表: 与当前展示顺序一致 (分组视图按分组展平, 同股多标签只保留首次出现)
+  const ladderNavItems = useMemo(() => {
+    const stocks = groupBy === 'none'
+      ? sortedTiers.flatMap(t => t.stocks)
+      : dimensionGroups.flatMap(g => g.stocks)
+    const seen = new Set<string>()
+    const unique = stocks.filter(s => {
+      if (seen.has(s.symbol)) return false
+      seen.add(s.symbol)
+      return true
+    })
+    return toNavItems(unique)
+  }, [groupBy, sortedTiers, dimensionGroups])
 
   // 用 ref 读取导航列表: 回调依赖若含 ladderNavItems, 每个 SSE tick 引用变化会
   // 击穿全部 React.memo(StockCard); ref 读取让回调恒稳定, memo 真正生效
@@ -1724,11 +1905,12 @@ function LimitLadderView({ search }: { search: string }) {
 
             <div className="w-px h-4 bg-border mx-1" />
 
-            {/* 显示组: 概念/行业 */}
+            {/* 分组组: 概念/行业 (再点一次返回板数梯队) */}
             <button
-              onClick={toggleConcept}
+              onClick={() => selectGroup('concept')}
+              title={groupBy === 'concept' ? '按概念分组（再次点击返回梯队）' : '按概念分组'}
               className={`px-2 py-1 text-xs transition-colors ${
-                showConcept
+                groupBy === 'concept'
                   ? 'bg-yellow-500/15 text-yellow-400 font-medium'
                   : 'text-secondary hover:text-foreground hover:bg-surface'
               }`}
@@ -1736,9 +1918,10 @@ function LimitLadderView({ search }: { search: string }) {
               概念
             </button>
             <button
-              onClick={toggleIndustry}
+              onClick={() => selectGroup('industry')}
+              title={groupBy === 'industry' ? '按行业分组（再次点击返回梯队）' : '按行业分组'}
               className={`px-2 py-1 text-xs transition-colors ${
-                showIndustry
+                groupBy === 'industry'
                   ? 'bg-blue-500/15 text-blue-400 font-medium'
                   : 'text-secondary hover:text-foreground hover:bg-surface'
               }`}
@@ -1814,29 +1997,53 @@ function LimitLadderView({ search }: { search: string }) {
         />
       )}
 
-      {/* 梯队列表 */}
+      {/* 梯队列表 / 概念·行业分组列表 */}
       <div className="flex-1 overflow-y-auto px-4 py-3 space-y-2">
-        {sortedTiers.map(t => (
-          <TierGroup
-            key={t.boards}
-            tier={t}
-            defaultOpen={t.boards >= 1 || t.count <= 8}
-            extFields={resolvedExtFields}
-            filterKeys={filterKeys}
-            bf={extFields.bf}
-            onStockClick={handleStockClick}
-            selectedTag={selectedTag}
-            onSelectTag={handleSelectTag}
-            onDimensionClick={handleOpenDimension}
-            direction={direction}
-            sealMode={sealMode}
-            monitoredSymbols={monitoredSymbols}
-            ladderRules={ladderRules}
-            onMonitorChange={refetchMonitorRules}
-            hasDepth={sealedDegrade.hasDepth}
-            activeSymbol={previewSymbol}
-          />
-        ))}
+        {groupBy === 'none' ? (
+          sortedTiers.map(t => (
+            <TierGroup
+              key={t.boards}
+              tier={t}
+              defaultOpen={t.boards >= 1 || t.count <= 8}
+              extFields={resolvedExtFields}
+              filterKeys={filterKeys}
+              bf={extFields.bf}
+              onStockClick={handleStockClick}
+              selectedTag={selectedTag}
+              onSelectTag={handleSelectTag}
+              onDimensionClick={handleOpenDimension}
+              direction={direction}
+              sealMode={sealMode}
+              monitoredSymbols={monitoredSymbols}
+              ladderRules={ladderRules}
+              onMonitorChange={refetchMonitorRules}
+              hasDepth={sealedDegrade.hasDepth}
+              activeSymbol={previewSymbol}
+            />
+          ))
+        ) : dimensionGroups.length === 0 ? (
+          <EmptyState icon={Flame} title="暂无分组数据" hint="该日期涨跌停股缺少概念/行业标签" />
+        ) : (
+          dimensionGroups.map((g, i) => (
+            <DimensionGroup
+              key={g.tag}
+              tag={g.tag}
+              stocks={g.stocks}
+              kind={groupBy}
+              defaultOpen={i < 5 || g.stocks.length <= 8}
+              extFields={resolvedExtFields}
+              direction={direction}
+              sealMode={sealMode}
+              monitoredSymbols={monitoredSymbols}
+              ladderRules={ladderRules}
+              onMonitorChange={refetchMonitorRules}
+              hasDepth={sealedDegrade.hasDepth}
+              onStockClick={handleStockClick}
+              onDimensionClick={handleOpenDimension}
+              activeSymbol={previewSymbol}
+            />
+          ))
+        )}
       </div>
 
       <DimensionMembersDialog
