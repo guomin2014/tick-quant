@@ -1,7 +1,7 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Activity, Loader2, Lock, RefreshCw } from 'lucide-react'
+import { Activity, Calendar, Loader2, Lock, RefreshCw } from 'lucide-react'
 import { api, type IndexInstrument, type KlineRow, type MinuteKlineRow } from '@/lib/api'
 import { QK } from '@/lib/queryKeys'
 import { useCapabilities } from '@/lib/useSharedQueries'
@@ -9,14 +9,9 @@ import type { OHLC } from '@/lib/chart-types'
 import { PageHeader } from '@/components/PageHeader'
 import { LightweightDaily } from '@/components/charts/LightweightDaily'
 import { LightweightIntraday } from '@/components/charts/LightweightIntraday'
-
-function defaultRange() {
-  const now = new Date()
-  const end = now.toISOString().slice(0, 10)
-  const s = new Date(now)
-  s.setMonth(s.getMonth() - 6)
-  return { start: s.toISOString().slice(0, 10), end }
-}
+import { DatePicker } from '@/components/DatePicker'
+import { cnToday, klineDateRange } from '@/lib/kline'
+import { BUILTIN_PERIODS, rangePresetsForPeriod } from '@/lib/kline-periods'
 
 function toOHLC(rows: KlineRow[]): OHLC[] {
   return rows
@@ -28,6 +23,7 @@ function toOHLC(rows: KlineRow[]): OHLC[] {
       low: Number(r.low),
       close: Number(r.close),
       volume: Number(r.volume ?? 0),
+      amount: r.amount != null ? Number(r.amount) : undefined,
       ma5: r.ma5 != null ? Number(r.ma5) : null,
       ma10: r.ma10 != null ? Number(r.ma10) : null,
       ma20: r.ma20 != null ? Number(r.ma20) : null,
@@ -68,7 +64,12 @@ export function Indices() {
   const [searchParams, setSearchParams] = useSearchParams()
   const symbolParam = searchParams.get('symbol') ?? ''
   const [selected, setSelected] = useState<string>(symbolParam)
-  const [range, setRange] = useState(defaultRange)
+  const [range, setRange] = useState(() => klineDateRange(6))
+  const [rangeMenuOpen, setRangeMenuOpen] = useState(false)
+  const rangeMenuRef = useRef<HTMLDivElement>(null)
+  // DatePicker 弹层经 Portal 挂在 body 下, 不在 rangeMenuRef 内; 用捕获阶段
+  // 记录的原生事件识别「区间内按下」, 避免点日期格被误判为点击外部而关闭。
+  const rangeMenuMouseDown = useRef<MouseEvent | null>(null)
   const [selectedDate, setSelectedDate] = useState<string | null>(null)
   const [linkedPrice, setLinkedPrice] = useState<number | null>(null)
 
@@ -139,6 +140,36 @@ export function Indices() {
     : chartRows.length >= 2
       ? chartRows[chartRows.length - 2].close
       : undefined
+
+  // 日期区间预设与个股预览弹窗同口径: 日K → 半年/1年/3年 + 自定义
+  const today = cnToday()
+  const rangePresets = useMemo(() => rangePresetsForPeriod(BUILTIN_PERIODS[0]), [])
+  const matchedPreset = useMemo(
+    () => rangePresets.find(p => {
+      const candidate = klineDateRange(p.months, today)
+      return range.end === today && range.start === candidate.start
+    }) ?? null,
+    [rangePresets, today, range],
+  )
+
+  const selectPreset = (months: number) => {
+    setRange(klineDateRange(months, today))
+    setRangeMenuOpen(false)
+  }
+
+  // 点击外部关闭自定义日期浮层 (Portal 内按下不算外部, 同 StockPreviewDialogContent)
+  useEffect(() => {
+    if (!rangeMenuOpen) return
+    const onDown = (e: MouseEvent) => {
+      if (rangeMenuMouseDown.current !== e
+          && rangeMenuRef.current && !rangeMenuRef.current.contains(e.target as Node)) {
+        setRangeMenuOpen(false)
+      }
+      rangeMenuMouseDown.current = null
+    }
+    document.addEventListener('mousedown', onDown)
+    return () => document.removeEventListener('mousedown', onDown)
+  }, [rangeMenuOpen])
 
   useEffect(() => {
     setSelectedDate(null)
@@ -224,22 +255,73 @@ export function Indices() {
                 实时缓存 {quotes.data?.count ?? 0} 只指数 · 日K来源 {daily.data?.source ?? '--'}
               </div>
             </div>
-            <div className="flex min-w-0 items-center gap-2 text-xs">
-              <input
-                type="date"
-                aria-label="日K开始日期"
-                value={range.start}
-                onChange={e => setRange(r => ({ ...r, start: e.target.value }))}
-                className="min-w-0 rounded-btn border border-border bg-base px-2 py-1 text-secondary outline-none focus:border-accent"
-              />
-              <span className="text-muted">至</span>
-              <input
-                type="date"
-                aria-label="日K结束日期"
-                value={range.end}
-                onChange={e => setRange(r => ({ ...r, end: e.target.value }))}
-                className="min-w-0 rounded-btn border border-border bg-base px-2 py-1 text-secondary outline-none focus:border-accent"
-              />
+            <div
+              ref={rangeMenuRef}
+              className="relative flex min-w-0 items-center gap-1"
+              onMouseDownCapture={e => {
+                // 日历通过 Portal 挂在 body 下，沿 React 组件树捕获才能识别区间内的按下事件。
+                if (rangeMenuOpen) rangeMenuMouseDown.current = e.nativeEvent
+              }}
+            >
+              <div className="inline-flex items-center rounded border border-border/60 bg-base/60 p-0.5">
+                {rangePresets.map(p => {
+                  const isActive = matchedPreset?.months === p.months
+                  return (
+                    <button
+                      key={p.label}
+                      type="button"
+                      aria-pressed={isActive}
+                      onClick={() => selectPreset(p.months)}
+                      className={`h-5 shrink-0 whitespace-nowrap rounded px-2 text-[10px] transition-colors cursor-pointer ${
+                        isActive
+                          ? 'bg-accent/20 text-accent font-medium'
+                          : 'text-muted hover:text-secondary hover:bg-elevated/60'
+                      }`}
+                    >
+                      {p.label}
+                    </button>
+                  )
+                })}
+              </div>
+              <button
+                type="button"
+                aria-haspopup="dialog"
+                aria-expanded={rangeMenuOpen}
+                aria-label="自定义日期区间"
+                title="自定义起止日期"
+                onClick={() => setRangeMenuOpen(v => !v)}
+                className={`inline-flex h-6 items-center gap-1 rounded border px-1.5 text-[10px] transition-colors ${
+                  !matchedPreset
+                    ? 'border-accent/40 bg-accent/10 text-accent font-medium'
+                    : 'border-border/60 bg-base/60 text-secondary hover:border-border hover:text-foreground'
+                }`}
+              >
+                <Calendar className="h-3 w-3" />
+                {!matchedPreset && <span>{range.start.slice(2)}~{range.end.slice(2)}</span>}
+              </button>
+              {rangeMenuOpen && (
+                <div
+                  role="dialog"
+                  aria-label="日期区间选择"
+                  className="absolute right-0 top-full z-30 mt-1 w-72 rounded-card border border-border bg-surface p-3 shadow-xl"
+                >
+                  <div className="mb-2 text-[11px] font-medium text-secondary">自定义起止日期</div>
+                  <div className="flex items-center justify-between gap-1.5">
+                    <DatePicker
+                      value={range.start}
+                      onChange={start => setRange(r => ({ ...r, start }))}
+                      max={range.end}
+                    />
+                    <span className="text-[10px] text-muted">~</span>
+                    <DatePicker
+                      value={range.end}
+                      onChange={end => setRange(r => ({ ...r, end }))}
+                      min={range.start}
+                      max={today}
+                    />
+                  </div>
+                </div>
+              )}
             </div>
           </div>
 
