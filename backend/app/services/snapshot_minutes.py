@@ -40,7 +40,7 @@ from pathlib import Path
 
 import polars as pl
 
-from app.market_time import CN_TZ, cn_now, cn_today
+from app.market_time import CN_TZ, cn_now, cn_today, in_continuous_session
 
 logger = logging.getLogger(__name__)
 
@@ -247,7 +247,13 @@ def record_batch(records, wanted, fallback_ts_ms: int) -> None:
                 bar[5] += damt
         _dirty = True
         _version += 1
-        due = _data_dir is not None and (time.monotonic() - _last_flush) >= _flush_interval_s()
+        # 定时落盘只在连续竞价时段 (9:30-11:30 / 13:00-15:00 工作日) 执行;
+        # 休市/午休期间累积的间隔会顺延到下一时段内的首轮触发。
+        due = (
+            _data_dir is not None
+            and in_continuous_session()
+            and (time.monotonic() - _last_flush) >= _flush_interval_s()
+        )
 
     if rollover is not None:
         _write_day(rollover[0], rollover[1])
