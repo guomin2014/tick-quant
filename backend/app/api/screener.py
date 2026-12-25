@@ -1565,6 +1565,7 @@ def limit_ladder(
 
     # 涨停概念分组: 读取 ext_limit_up_concept 扩展数据, 按 symbol 聚合 concept 为数组
     # 供前端"按概念分组"功能使用 (limit_up_concepts 字段)
+    # 注意: 概念分组按天变化, 必须读取 as_of 对应日期的分区, 而非最新分区
     limit_up_concepts_map: dict[str, list[str]] = {}
     try:
         from app.api.ext_data import _read_ext_dataframe
@@ -1573,7 +1574,10 @@ def limit_ladder(
         ext_store = ExtConfigStore(repo.store.data_dir)
         limit_up_cfg = ext_store.get("ext_limit_up_concept")
         if limit_up_cfg:
-            ext_df, _ = _read_ext_dataframe(limit_up_cfg, repo.store.data_dir)
+            # 按查询日期读取对应分区 (timeseries 模式); 若该日无数据则返回空
+            ext_df, _ = _read_ext_dataframe(
+                limit_up_cfg, repo.store.data_dir, snapshot_date=str(as_of)
+            )
             if not ext_df.is_empty() and "symbol" in ext_df.columns and "concept" in ext_df.columns:
                 # 按 symbol 聚合 concept, 去重并保持顺序
                 for row in ext_df.select(["symbol", "concept"]).iter_rows():

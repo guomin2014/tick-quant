@@ -1026,11 +1026,11 @@ function ExtPullConfigDialog({ config, onSaved, onClose }: {
             </div>
           </section>}
 
-          {/* 05 历史回补 (仅 timeseries + 接口支持按日查询) */}
-          {!collector && config.mode === 'timeseries' && (
+          {/* 05 历史回补 (仅 timeseries; URL 模式需日期参数, collector 模式由采集器处理) */}
+          {config.mode === 'timeseries' && (
             <section>
               <SectionHead num="05" title="历史回补">
-                {!dateParam.trim() && <span className="text-[10px] text-amber-500">需先填日期参数名并保存</span>}
+                {!collector && !dateParam.trim() && <span className="text-[10px] text-amber-500">需先填日期参数名并保存</span>}
               </SectionHead>
               <div className="rounded-xl border border-border/60 bg-elevated/20 p-3.5 space-y-2">
                 <div className="flex items-center gap-2">
@@ -1045,8 +1045,8 @@ function ExtPullConfigDialog({ config, onSaved, onClose }: {
                   />
                   <button
                     onClick={handleBackfill}
-                    disabled={bfRunning || !dateParam.trim() || !bfStart || !bfEnd}
-                    title="按本地交易日逐日拉取写入历史分区; 已有分区自动跳过, 可重复执行"
+                    disabled={bfRunning || (!collector && !dateParam.trim()) || !bfStart || !bfEnd}
+                    title={collector ? '采集器按日期逐日回补; 已有分区自动跳过, 可重复执行' : '按本地交易日逐日拉取写入历史分区; 已有分区自动跳过, 可重复执行'}
                     className="h-9 shrink-0 inline-flex items-center gap-1.5 px-4 rounded-lg bg-accent text-white text-xs font-medium hover:bg-accent/90 disabled:opacity-40 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/40 transition-colors"
                   >
                     {bfRunning ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <History className="h-3.5 w-3.5" />}
@@ -1054,7 +1054,9 @@ function ExtPullConfigDialog({ config, onSaved, onClose }: {
                   </button>
                 </div>
                 <div className="text-[10px] text-muted/70">
-                  单次上限 120 天（数秒至数分钟，取决于接口）；已有分区自动跳过，接口无该日数据记为空，可重复执行。
+                  {collector
+                    ? '采集器按本地交易日逐日回补; 单次上限 120 天，已有分区自动跳过，可重复执行。'
+                    : '单次上限 120 天（数秒至数分钟，取决于接口）；已有分区自动跳过，接口无该日数据记为空，可重复执行。'}
                 </div>
                 {bfResult && (
                   <div className="pt-2 border-t border-border/40 space-y-1">

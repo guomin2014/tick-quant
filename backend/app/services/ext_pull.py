@@ -445,11 +445,25 @@ async def _fetch_rows_for_date(config: ExtConfig, target_date: date, data_dir=No
     历史回补与当日拉取不产生第二套口径。
     配置了 pull.page_param 时按页循环拉取 (仅 GET), 空页/短页/达 max_pages 停。
     配置了 pull.fanout 时走两级拉取 (目录 → 逐条目明细), 见 ext_fanout。
+    配置了 pull.collector 时走扩展采集器 (ExtCollector), 支持 target_date 参数。
     传入 data_dir 且配置了 pull.since_param 时带增量游标 (?since=本地最大盘次);
     历史回补不传 data_dir → 恒全量 (回补只拉缺失分区, 游标无意义)。
     """
     pull = config.pull
-    if not pull or not pull.url:
+    if not pull:
+        raise ValueError("拉取未配置")
+
+    # 扩展采集器模式: 调用注册的 ExtCollector, 传入 target_date
+    if pull.collector:
+        result = await run_collector(config, target_date, data_dir)
+        if result.skipped_reason:
+            return []
+        rows = list(result.rows)
+        if not rows and not result.allow_empty:
+            raise ValueError(result.message or "采集到的行数为 0")
+        return rows
+
+    if not pull.url:
         raise ValueError("拉取未配置或 URL 为空")
 
     cursor = since_cursor(data_dir, config, target_date) if data_dir is not None else None
@@ -734,16 +748,19 @@ async def _backfill_history(
 ) -> dict:
     """按本地交易日逐日回补 timeseries 历史分区 (幂等, 已有分区跳过)。
 
-    前提: 接口支持按日期查询 (pull.date_param 已配置)。交易日取本地日K
-    分区日期 —— 非交易日无人气数据, 也避免无谓请求。单日失败不中断,
-    汇总进 failed 清单返回; 该日无数据 (空响应或 404) 计入 empty 跳过。
+    前提: URL 模式需配置 pull.date_param (接口支持按日期查询);
+    collector 模式由 ExtCollector 内部处理 target_date, 无需额外参数。
+    交易日取本地日K分区日期 —— 非交易日无人气数据, 也避免无谓请求。
+    单日失败不中断, 汇总进 failed 清单返回; 该日无数据 (空响应或 404) 计入 empty 跳过。
     """
     if config.mode != "timeseries":
         raise ValueError("仅 timeseries 模式支持历史回补 (snapshot 无历史概念)")
     pull = config.pull
-    if not pull or not pull.url:
+    if not pull:
+        raise ValueError("拉取未配置")
+    if not pull.collector and not pull.url:
         raise ValueError("拉取未配置或 URL 为空")
-    if not pull.date_param:
+    if not pull.collector and not pull.date_param:
         raise ValueError("接口未配置日期参数 (date_param) —— 需接口支持 ?日期参数= 历史查询")
     if start > end:
         raise ValueError("开始日期不能晚于结束日期")
@@ -766,7 +783,7 @@ async def _backfill_history(
             skipped += 1
             continue
         try:
-            rows = await fetch_rows_for_date(config, d)
+            rows = await fetch_rows_for_date(config, d, data_dir)
             consecutive_429 = 0
             if not rows:
                 empty += 1  # 该日无数据 (服务端未归档), 不是错误
@@ -791,7 +808,7 @@ async def _backfill_history(
                     break
                 await asyncio.sleep(_BACKFILL_429_WAIT_S)
                 try:
-                    rows = await fetch_rows_for_date(config, d)
+                    rows = await fetch_rows_for_date(config, d, data_dir)
                     consecutive_429 = 0
                     if not rows:
                         empty += 1
