@@ -5,7 +5,7 @@ params 为关键字参数 dict, 响应 {"id":..,"result":{...}}, ErrorId != "0" 
 
 实测约束 (2026-12, 参照官方 HTTP 文档与第三方实测):
   - get_market_data 的 stock_list 按约 100 只/页 (stock_page_size=100),
-    一次请求最多返回 240000 条 K 线 → 本层自行切块, 不依赖服务端分页参数;
+    一次请求最多返回 24000 条 K 线 → 本层自行切块, 不依赖服务端分页参数;
   - 数值字段全部是字符串, 由 provider 层统一 _to_float;
   - trust_env=False: 绕过系统代理, 否则 Clash/V2Ray 会劫持 localhost 请求。
 """
@@ -25,14 +25,14 @@ BASE_URL_ENV = "TDXQUANT_LOCAL_URL"  # 环境变量覆盖 (部署在固定机器
 SECRETS_KEY = "tdxquantlocal_base_url"  # 设置页配置的地址存 secrets.json, 优先级高于 .env
 
 _PAGE_STOCKS = 100            # 实测 stock_page_size≈100, 自行切块避免服务端分页
-_MAX_BARS_PER_REQUEST = 240_000  # 官方: 一次最多返回 240000 条数据
+_MAX_BARS_PER_REQUEST = 24_000  # 实测单次响应上限 24000 根 (has_more 翻页), 各周期一致
 _NO_COUNT_BATCH = 50          # count<=0 (区间模式) 无法预估根数, 保守切块
 _UNIVERSE_TTL_S = 12 * 3600.0
 _UNIVERSE_MARKET = "5"        # get_stock_list 分类码: 所有A股 (含北交所)
 
 
 def kline_batch_size(count: int) -> int:
-    """单次 get_market_data 请求的标的数上限 (页大小与 24 万根双约束取小)。
+    """单次 get_market_data 请求的标的数上限 (页大小与 2.4 万根双约束取小)。
 
     provider 按同一粒度切块以对齐 on_chunk_done 进度; count<=0 区间模式
     根数不可预估, 保守 50 只/批。
@@ -134,7 +134,7 @@ class TdxLocalClient:
     ) -> dict[str, dict]:
         """批量 K 线 → {code: 原始列式 dict(Date/Open/…/Time 各为等长 list)}。
 
-        自动按「约 100 只/页」与「单次 24 万根」双上限切块; count<=0 区间模式
+        自动按「约 100 只/页」与「单次 2.4 万根」双上限切块; count<=0 区间模式
         根数不可预估, 保守 50 只/批。fill_data=False: 多标的批量时避免服务端
         向后填充制造无成交占位行(停牌语义由 provider 按空值剔除)。
         """
