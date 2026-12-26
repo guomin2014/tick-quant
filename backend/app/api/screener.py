@@ -1700,6 +1700,223 @@ def limit_ladder(
     }
 
 
+@router.get("/limit-ladder/compare")
+def limit_ladder_compare(request: Request, as_of: Optional[date] = None):
+    """昨日涨停 → 今日晋级 对比 (连板晋级率视图, 仅涨停方向)。
+
+    昨日涨停集合: 前一交易日 enriched 分区 consecutive_limit_ups>0
+      (与 signal_limit_up 同口径: raw_close>=limit_up_price 收盘涨停)。
+    今日晋级: 当日 signal_limit_up 且 consecutive_limit_ups == 昨日板数+1。
+    昨日涨跌幅由相邻两日分区 raw_close 窄读推算; 今日字段取自当日 enriched。
+    """
+    import polars as pl
+
+    repo = request.app.state.repo
+    svc = ScreenerService(repo)
+    as_of = as_of or svc.latest_date()
+    empty = {"as_of": str(as_of) if as_of else None, "prev_date": None,
+             "prev_total": 0, "advance_total": 0, "advance_rate": None,
+             "broken_total": 0, "broken_rate": None, "rows": []}
+    if not as_of:
+        raise HTTPException(status_code=400, detail="无可用数据日期")
+
+    prior = svc._prior_partition_dates(as_of, 2)
+    if not prior:
+        return empty
+    prev_date, prev2_date = prior[0], (prior[1] if len(prior) > 1 else None)
+
+    enriched_dir = repo.store.data_dir / svc._enriched_dirname
+    prev_parquet = enriched_dir / f"date={prev_date.isoformat()}" / "part.parquet"
+    if not prev_parquet.exists():
+        return {**empty, "as_of": str(as_of)}
+
+    try:
+        prev_lf = pl.scan_parquet(prev_parquet, glob=False)
+        pcols = prev_lf.collect_schema().names()
+        need = [c for c in ("symbol", "consecutive_limit_ups", "raw_close", "turnover_rate") if c in pcols]
+        prev_df = (
+            prev_lf.select(need)
+            .filter(pl.col("consecutive_limit_ups").fill_null(0) > 0)
+            .collect()
+        )
+    except Exception as e:  # noqa: BLE001
+        logger.warning("limit-ladder compare prev read failed: %s", e)
+        return {**empty, "as_of": str(as_of)}
+
+    if prev_df.is_empty():
+        return {**empty, "as_of": str(as_of), "prev_date": str(prev_date)}
+
+    # 昨日涨跌幅: raw_close / 前一交易日 raw_close - 1 (窄读前前日分区)
+    prev2_close: dict[str, float] = {}
+    if prev2_date is not None:
+        p2 = enriched_dir / f"date={prev2_date.isoformat()}" / "part.parquet"
+        if p2.exists():
+            try:
+                df2 = (
+                    pl.scan_parquet(p2, glob=False)
+                    .select("symbol", "raw_close")
+                    .collect()
+                )
+                prev2_close = {
+                    str(s): float(c) for s, c in df2.iter_rows()
+                    if c is not None and float(c) > 0
+                }
+            except Exception as e:  # noqa: BLE001
+                logger.warning("limit-ladder compare prev2 read failed: %s", e)
+
+    prev_map: dict[str, dict] = {}
+    for row in prev_df.iter_rows(named=True):
+        sym = str(row.get("symbol") or "").strip()
+        if not sym:
+            continue
+        boards = int(row.get("consecutive_limit_ups") or 0)
+        raw_close = row.get("raw_close")
+        base = prev2_close.get(sym)
+        chg = (float(raw_close) / base - 1.0) if raw_close and base else None
+        prev_map[sym] = {
+            "symbol": sym, "boards": boards, "change_pct": chg,
+            "turnover_rate": row.get("turnover_rate"),
+        }
+
+    # 名称: instruments 兜底 (今日 enriched 也有 name, 但 prev 股可能今日停牌)
+    name_map: dict[str, str] = {}
+    try:
+        inst = repo.get_instruments_asset("stock")
+        if not inst.is_empty() and "name" in inst.columns:
+            name_map = {
+                str(s): str(n) for s, n in inst.select("symbol", "name").iter_rows()
+                if s and n
+            }
+    except Exception:  # noqa: BLE001
+        pass
+    for info in prev_map.values():
+        info["name"] = name_map.get(info["symbol"])
+
+    # 涨停池: 涨停时间/涨停原因 (历史日优先本地缓存, 缺失时远程补拉并落盘;
+    # 池不可用时对应字段为 null, 不影响对比主流程)
+    pool_today = _load_limit_pool(repo.store.data_dir, as_of)
+    pool_prev = _load_limit_pool(repo.store.data_dir, prev_date)
+
+    def _pool_extra(payload, sym: str) -> dict:
+        if not payload:
+            return {}
+        # 涨停池优先; 炸板回封股只在 break 池 (无 limit_up_reason, 以炸板回封标注)
+        item = (payload.get("up") or {}).get(sym)
+        from_break = False
+        if not isinstance(item, dict):
+            item = (payload.get("break") or {}).get(sym)
+            from_break = isinstance(item, dict)
+        if not isinstance(item, dict):
+            return {}
+        t = item.get("limit_up_time") or item.get("first_seal_time")
+        r = item.get("limit_up_reason")
+        if not r and from_break:
+            ot = item.get("open_times")
+            r = "炸板回封" + (f"·开板{int(ot)}次" if isinstance(ot, (int, float)) and ot else "")
+        return {
+            "limit_time": str(t).strip() if t else None,
+            "limit_reason": str(r).strip() if r else None,
+        }
+
+    # 今日全量信息 (prev_map 内股票): 涨跌幅/换手率取今日值, 昨日值仅兜底;
+    # signal_broken_limit_up 标记今日炸板 (昨日涨停股今日摸板未封)
+    today_info: dict[str, dict] = {}
+    df_today = svc._load_enriched_for_date(as_of)
+    if not df_today.is_empty() and "symbol" in df_today.columns:
+        tcols = [c for c in ("symbol", "consecutive_limit_ups", "change_pct", "name",
+                             "turnover_rate", "signal_limit_up", "signal_broken_limit_up")
+                 if c in df_today.columns]
+        sub_all = df_today.filter(pl.col("symbol").is_in(list(prev_map.keys())))
+        for row in sub_all.select(tcols).iter_rows(named=True):
+            sym = str(row.get("symbol") or "")
+            if sym:
+                today_info[sym] = row
+
+    # 今日晋级: signal_limit_up 且连板数>0 (curr 板数即今日板数)
+    curr_by_boards: dict[int, list[dict]] = {}
+    for sym, t in today_info.items():
+        if not t.get("signal_limit_up"):
+            continue
+        boards = int(t.get("consecutive_limit_ups") or 0)
+        if boards <= 0:
+            continue
+        nm = t.get("name")
+        curr_by_boards.setdefault(boards, []).append({
+            "symbol": sym,
+            "name": str(nm) if nm else name_map.get(sym),
+            "change_pct": t.get("change_pct"),
+            "turnover_rate": t.get("turnover_rate"),
+            **_pool_extra(pool_today, sym),
+        })
+
+    # 组装行: 昨日板数 b → 今日板数 b+1; 按昨日板数降序 (高板在上)
+    # 昨日股的涨跌幅/换手率显示今日值 (停牌无今日数据时回退昨日值);
+    # broken = 今日炸板标记, 供炸板率统计
+    prev_by_boards: dict[int, list[dict]] = {}
+    for sym, info in prev_map.items():
+        t = today_info.get(sym) or {}
+        prev_by_boards.setdefault(info["boards"], []).append({
+            "symbol": sym,
+            "name": info["name"] or (str(t["name"]) if t.get("name") else None),
+            "change_pct": t.get("change_pct") if t.get("change_pct") is not None else info["change_pct"],
+            "turnover_rate": t.get("turnover_rate") if t.get("turnover_rate") is not None else info.get("turnover_rate"),
+            "broken": bool(t.get("signal_broken_limit_up")),
+            **_pool_extra(pool_prev, sym),
+        })
+
+    # 组内按涨停时间升序 (缺失排最后), 次级按涨跌幅降序
+    def _time_key(s: dict):
+        lt = s.get("limit_time")
+        return (lt is None, lt or "", -(s.get("change_pct") or 0))
+
+    for lst in curr_by_boards.values():
+        lst.sort(key=_time_key)
+    for lst in prev_by_boards.values():
+        lst.sort(key=_time_key)
+
+    rows = []
+    for b in sorted(prev_by_boards, reverse=True):
+        prev_stocks = prev_by_boards[b]
+        curr_stocks = curr_by_boards.get(b + 1, [])
+        broken_n = sum(1 for s in prev_stocks if s.get("broken"))
+        rows.append({
+            "prev_boards": b,
+            "prev_count": len(prev_stocks),
+            "prev": prev_stocks,
+            "curr_boards": b + 1,
+            "curr_count": len(curr_stocks),
+            "curr": curr_stocks,
+            "rate": (len(curr_stocks) / len(prev_stocks)) if prev_stocks else None,
+            "broken_count": broken_n,
+            "broken_rate": (broken_n / len(prev_stocks)) if prev_stocks else None,
+        })
+
+    prev_total = len(prev_map)
+    # 晋级总数 = 各昨日板数层对应今日板数+1 层的股票数 (curr 已按 prev_map 过滤)
+    advance_total = sum(len(curr_by_boards.get(b + 1, [])) for b in prev_by_boards)
+    broken_total = sum(r["broken_count"] for r in rows)
+
+    def _f(x):
+        return float(x) if isinstance(x, (int, float)) and math.isfinite(x) else None
+
+    for r in rows:
+        for key in ("prev", "curr"):
+            for s in r[key]:
+                s["change_pct"] = _f(s.get("change_pct"))
+                s["turnover_rate"] = _f(s.get("turnover_rate"))
+
+    return {
+        "as_of": str(as_of),
+        "prev_date": str(prev_date),
+        "prev_total": prev_total,
+        "advance_total": advance_total,
+        "advance_rate": (advance_total / prev_total) if prev_total else None,
+        "broken_total": broken_total,
+        "broken_rate": (broken_total / prev_total) if prev_total else None,
+        "rows": rows,
+    }
+
+
 @router.get("/limit-pools")
 def limit_pools(request: Request, as_of: date | None = None):
     """涨跌停三池 (fuyao 专有): 涨停/跌停/炸板, item 按 symbol 分组的原始字段。

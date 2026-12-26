@@ -4,7 +4,7 @@ import { useLocation } from 'react-router-dom'
 import { motion, AnimatePresence } from 'framer-motion'
 import { RefreshCw, ChevronDown, Flame, Settings2, X, Bell, BellOff, AlertCircle } from 'lucide-react'
 import { DatePicker } from '@/components/DatePicker'
-import { api, type LimitLadderTier, type LimitLadderStock, type MonitorRule } from '@/lib/api'
+import { api, type LimitLadderTier, type LimitLadderStock, type LimitLadderCompare, type LimitCompareStock, type MonitorRule } from '@/lib/api'
 import { StockPreviewDialog } from '@/components/StockPreviewDialog'
 import { toNavItems, type NavItem } from '@/lib/listNav'
 import { DimensionMembersDialog, type DimensionKind, type DimensionMembersTarget } from '@/components/DimensionMembersDialog'
@@ -705,6 +705,222 @@ function StockTable({ stocks, direction, sealMode, monitoredSymbols, ladderRules
   )
 }
 
+// ===== 与昨日晋级对比 =====
+
+function CompareStockLine({ s, onClick }: {
+  s: LimitCompareStock
+  onClick: (symbol: string, name?: string) => void
+}) {
+  const code = s.symbol.replace(/\.BJ$/, '').replace(/\.SZ$/, '').replace(/\.SH$/, '')
+  const name = s.name?.trim() || undefined
+  const turnover = s.turnover_rate != null ? s.turnover_rate.toFixed(2) + '%' : null
+  return (
+    <button
+      onClick={() => onClick(s.symbol, name)}
+      className="flex items-center gap-1.5 px-1.5 py-0.5 rounded hover:bg-surface/70 transition-colors text-left w-full text-[10px]"
+    >
+      <span className="font-mono text-secondary w-14 shrink-0 text-xs">{code}</span>
+      <span className="w-16 shrink-0 truncate text-foreground/90 text-xs">{name || '名称待同步'}</span>
+      <span className={`font-mono w-14 shrink-0 text-right text-xs ${priceColorClass(s.change_pct)}`}>{fmtPct(s.change_pct)}</span>
+      <span className="w-12 shrink-0 text-right text-xs text-muted/80">{turnover ?? ''}</span>
+      <span className="w-12 shrink-0 text-center text-xs text-muted/80 font-mono">{s.limit_time ?? ''}</span>
+      <span className="text-xs text-muted/60 truncate min-w-0 flex-1" title={s.limit_reason ?? undefined}>
+        {s.limit_reason ?? ''}
+      </span>
+    </button>
+  )
+}
+
+// 对比表格列宽: 股票行与列头共用同一组定宽, 保证逐列对齐
+const CMP_COL = {
+  code: 'w-14 shrink-0 font-mono text-[11px]',
+  name: 'w-16 shrink-0 truncate text-[11px]',
+  pct: 'w-14 shrink-0 text-right font-mono text-[11px]',
+  turnover: 'w-12 shrink-0 text-right text-[11px]',
+  time: 'w-12 shrink-0 text-center font-mono text-[11px]',
+  reason: 'flex-1 min-w-0 truncate text-[11px]',
+} as const
+
+function CompareTierCell({ title, count, stocks, onStockClick, className, fill }: {
+  title: string
+  count: number
+  stocks: LimitCompareStock[]
+  onStockClick: (symbol: string, name?: string) => void
+  className?: string
+  /** 末行(首板): 列表不限20行, 随行高自适应 */
+  fill?: boolean
+}) {
+  return (
+    <div className={`flex min-w-0 ${className ?? ''}`}>
+      {/* 层级标签: 左列固定宽, 两行显示「X板/N只」, 纵向跨该组全部股票行居中;
+          列头对应位置有同宽占位, 代码列与表头保持对齐 */}
+      <div className="w-10 shrink-0 min-h-16 flex flex-col items-center justify-center gap-0.5 px-1 py-1.5 text-[11px] font-medium text-foreground/80 border-r border-border/40">
+        <span className="leading-5">{title}</span>
+        <span className="leading-5 text-muted/70">{count}只</span>
+      </div>
+      {/* 非首板最多约20行, 超出内部滚动; fill(首板) 随行高自适应 */}
+      <div className={`flex-1 min-w-0 min-h-0 px-1 pb-1.5 pt-1 overflow-y-auto ${fill ? '' : 'max-h-[480px]'}`}>
+        {stocks.length === 0 ? (
+          <div className="px-1.5 py-0.5 text-[11px] text-muted/50">—</div>
+        ) : (
+          stocks.map(s => (
+            <CompareStockLine key={s.symbol} s={s} onClick={onStockClick} />
+          ))
+        )}
+      </div>
+    </div>
+  )
+}
+
+function CompareView({ data, isLoading, isError, onRetry, onStockClick, filterKeys }: {
+  data?: LimitLadderCompare
+  isLoading?: boolean
+  isError?: boolean
+  onRetry?: () => void
+  onStockClick: (symbol: string, name?: string) => void
+  filterKeys: Set<FilterKey>
+}) {
+  if (isLoading) {
+    return <div className="flex items-center justify-center py-16 text-muted text-sm">加载晋级对比…</div>
+  }
+  if (isError || !data) {
+    return <ErrorState title="晋级对比加载失败" onRetry={onRetry} />
+  }
+
+  // 板块/ST 过滤: 与梯队列表同口径 (状态组不适用于对比视图, 仅板块组生效);
+  // 过滤后重算各层与汇总的计数、晋级率、炸板率, 保持口径一致
+  const boardKeys = [...filterKeys].filter(k => !isStatusKey(k))
+  const stockOk = (s: LimitCompareStock) =>
+    boardKeys.length === 0 || boardKeys.some(k => matchBoardFilter(s.symbol, s.name, k))
+  const viewRows = data.rows
+    .map(r => {
+      const prev = r.prev.filter(stockOk)
+      const curr = r.curr.filter(stockOk)
+      const prevN = prev.length
+      const brokenN = prev.filter(s => s.broken).length
+      return {
+        ...r,
+        prev,
+        curr,
+        prev_count: prevN,
+        curr_count: curr.length,
+        rate: prevN ? curr.length / prevN : null,
+        broken_count: brokenN,
+        broken_rate: prevN ? brokenN / prevN : null,
+      }
+    })
+    .filter(r => r.prev_count > 0)
+  const prevTotal = viewRows.reduce((a, r) => a + r.prev_count, 0)
+  const advanceTotal = viewRows.reduce((a, r) => a + r.curr_count, 0)
+  const brokenTotal = viewRows.reduce((a, r) => a + (r.broken_count ?? 0), 0)
+  const advanceRate = prevTotal ? advanceTotal / prevTotal : null
+  const brokenRate = prevTotal ? brokenTotal / prevTotal : null
+  const ratePct = advanceRate != null ? `${(advanceRate * 100).toFixed(2)}%` : '—'
+  const brokenPct = brokenRate != null ? `${(brokenRate * 100).toFixed(2)}%` : '—'
+  const GRID = 'grid-cols-[1fr_1fr_84px_84px]'
+
+  return (
+    <div className="flex h-full min-h-0 flex-col overflow-hidden rounded-lg border border-border/60 bg-surface/40">
+      {/* 汇总表头 */}
+      <div className={`grid ${GRID} border-b border-border/60 bg-elevated`}>
+        <div className="px-2.5 py-1 text-[10px] font-medium text-muted/60 flex items-center justify-center text-center">
+          昨日涨停（{prevTotal}只{data.prev_date ? ` · ${data.prev_date.slice(5)}` : ''}）
+        </div>
+        <div className="px-2.5 py-1 text-[10px] font-medium text-muted/60 flex items-center justify-center border-l border-border/40 text-center">
+          今日晋级（{advanceTotal}只）
+        </div>
+        <div className="px-2.5 py-1 text-[10px] font-medium text-muted/60 flex items-center justify-center border-l border-border/40 text-center">
+          晋级率<br/>{ratePct}
+          {/*<span className="text-muted/40 font-normal">（{advanceTotal}/{prevTotal}）</span>*/}
+        </div>
+        <div className="px-2.5 py-1 text-[10px] font-medium text-muted/60 flex items-center justify-center border-l border-border/40 text-center">
+          炸板率<br/>{brokenPct}
+          {/*<span className="text-muted/40 font-normal">（{brokenTotal}/{prevTotal}）</span>*/}
+        </div>
+      </div>
+      {/* 共用列头: 与股票行同宽同偏移 (px-1 容器 + px-1.5 行内边距 = 10px) */}
+      <div className={`grid ${GRID} border-b border-border/60 bg-elevated`}>
+        <div className="px-1 flex">
+          <div className="w-10 shrink-0 border-r border-border/40" />
+          <div className="flex-1 min-w-0 flex items-center gap-1.5 px-1.5 py-1 text-[10px] text-muted/60">
+            <span className={CMP_COL.code}>代码</span>
+            <span className={CMP_COL.name}>名称</span>
+            <span className={CMP_COL.pct}>涨跌幅</span>
+            <span className={CMP_COL.turnover}>换手率</span>
+            <span className={CMP_COL.time}>涨停时间</span>
+            <span className={CMP_COL.reason}>涨停原因</span>
+          </div>
+        </div>
+        <div className="px-1 flex border-l border-border/40">
+          <div className="w-10 shrink-0 border-r border-border/40" />
+          <div className="flex-1 min-w-0 flex items-center gap-1.5 px-1.5 py-1 text-[10px] text-muted/60">
+            <span className={CMP_COL.code}>代码</span>
+            <span className={CMP_COL.name}>名称</span>
+            <span className={CMP_COL.pct}>涨跌幅</span>
+            <span className={CMP_COL.turnover}>换手率</span>
+            <span className={CMP_COL.time}>涨停时间</span>
+            <span className={CMP_COL.reason}>涨停原因</span>
+          </div>
+        </div>
+        <div className="border-l border-border/40" />
+        <div className="border-l border-border/40" />
+      </div>
+      {/* 板数行: 不撑出滚动条, 各组列表内部滚动; 末行(首板) grow 占满剩余高度 */}
+      <div className="flex-1 min-h-0 overflow-hidden flex flex-col">
+      {viewRows.length === 0 ? (
+        <EmptyState icon={Flame} title="暂无对比数据" hint="前一交易日无涨停记录" />
+      ) : (
+        viewRows.map((r, i) => {
+          const isLast = i === viewRows.length - 1
+          const rowRate = r.rate != null ? `${(r.rate * 100).toFixed(2)}%` : '—'
+          const rowBroken = r.broken_rate != null ? `${(r.broken_rate * 100).toFixed(2)}%` : '—'
+          return (
+            <div
+              key={r.prev_boards}
+              className="grid border-b border-border/30 last:border-b-0 min-h-16"
+              style={{
+                gridTemplateColumns: '1fr 1fr 84px 84px',
+                gridTemplateRows: 'minmax(0,1fr)',
+                // 末行(首板) basis 0 + grow = 精确吃剩余高度; 其余行按内容自然高度(≤20行)
+                flexGrow: isLast ? 1 : 0,
+                flexBasis: isLast ? 0 : 'auto',
+                flexShrink: 1,
+              }}
+            >
+              <CompareTierCell
+                title={tierLabel(r.prev_boards, 'up')}
+                count={r.prev_count}
+                stocks={r.prev}
+                onStockClick={onStockClick}
+                fill={isLast}
+              />
+              <CompareTierCell
+                title={tierLabel(r.curr_boards, 'up')}
+                count={r.curr_count}
+                stocks={r.curr}
+                onStockClick={onStockClick}
+                className="border-l border-border/40"
+                fill={isLast}
+              />
+              <div className="px-2 py-2 border-l border-border/40 flex items-start justify-end">
+                <span className={`font-mono text-xs tabular-nums ${r.rate != null && r.rate >= 0.5 ? 'text-bull' : 'text-muted'}`}>
+                  {rowRate}
+                </span>
+              </div>
+              <div className="px-2 py-2 border-l border-border/40 flex items-start justify-end">
+                <span className={`font-mono text-xs tabular-nums ${r.broken_rate != null && r.broken_rate > 0 ? 'text-bear' : 'text-muted'}`}>
+                  {rowBroken}
+                </span>
+              </div>
+            </div>
+          )
+        })
+      )}
+      </div>
+    </div>
+  )
+}
+
 // ===== 封单监控菜单 =====
 
 function MonitorMenu({ stock, direction, sealMode, monitorRule, anchorRect, hasDepth, onClose, onChanged }: {
@@ -975,9 +1191,28 @@ const BOARD_TABS: { key: FilterKey; label: string }[] = [
   { key: 'st', label: 'ST' },
 ]
 
+/** 板块/ST 过滤: 仅依赖 symbol+name, 对比视图等轻量结构也可复用 */
+export function matchBoardFilter(symbol: string, name: string | null | undefined, key: FilterKey): boolean {
+  const s = symbol
+  const n = (name ?? '').toUpperCase()
+  switch (key) {
+    case 'main':
+      return !/^(300|301|688)/.test(s) && !/\.BJ$/.test(s) && !n.includes('ST')
+    case 'chinext':
+      return /^(300|301)/.test(s) && !n.includes('ST')
+    case 'star':
+      return /^688/.test(s) && !n.includes('ST')
+    case 'bj':
+      return /\.BJ$/.test(s) && !n.includes('ST')
+    case 'st':
+      return n.includes('ST')
+    default:
+      return true
+  }
+}
+
 export function matchFilter(stock: LimitLadderStock, key: FilterKey): boolean {
   const s = stock.symbol
-  const n = (stock.name ?? '').toUpperCase()
   switch (key) {
     case 'limit_up':
       return stock.status === 'limit_up' || !stock.status
@@ -989,16 +1224,8 @@ export function matchFilter(stock: LimitLadderStock, key: FilterKey): boolean {
       return stock.status === 'recovery'
     case 'failed':
       return stock.status === 'failed'
-    case 'main':
-      return !/^(300|301|688)/.test(s) && !/\.BJ$/.test(s) && !n.includes('ST')
-    case 'chinext':
-      return /^(300|301)/.test(s) && !n.includes('ST')
-    case 'star':
-      return /^688/.test(s) && !n.includes('ST')
-    case 'bj':
-      return /\.BJ$/.test(s) && !n.includes('ST')
-    case 'st':
-      return n.includes('ST')
+    default:
+      return matchBoardFilter(s, stock.name, key)
   }
 }
 
@@ -1925,6 +2152,7 @@ function LimitLadderView({ search }: { search: string }) {
   const [direction, setDirection] = useState<Direction>(() => entryDirection ?? storage.limitLadderDirection.get('up'))
   const [sealMode, setSealMode] = useState<'vol' | 'amount'>(() => storage.limitLadderSealMode.get('vol'))
   const [viewMode, setViewMode] = useState<LadderViewMode>(() => storage.limitLadderViewMode.get('chart'))
+  const [compareMode, setCompareMode] = useState(() => storage.limitLadderCompare.get(false))
   const [filterKeys, setFilterKeys] = useState<Set<FilterKey>>(() => entryDirection ? defaultFilterKeys(entryDirection) : loadFilterKeys())
   const [extFields, setExtFields] = useState<ExtFieldConfig>(loadExtFields)
   const [showExtConfig, setShowExtConfig] = useState(false)
@@ -2014,6 +2242,16 @@ function LimitLadderView({ search }: { search: string }) {
       const prevKey = prevQuery?.queryKey as readonly unknown[] | undefined
       return prevKey?.[1] === (asOf || undefined) && prevKey?.[3] === direction && prevKey?.[4] === viewMode ? prev : undefined
     },
+  })
+
+  // 与昨日晋级对比 (仅涨停方向有意义; 跌停模式下强制关闭)
+  const compareActive = compareMode && direction === 'up'
+  const { data: compareData, isLoading: compareLoading, isError: compareError, refetch: refetchCompare } = useQuery({
+    // 复用 'limit-ladder' 前缀: SSE 行情刷新可命中; 'compare' 后缀与主查询区分
+    queryKey: [...QK.limitLadder(asOf || undefined), 'compare'],
+    queryFn: () => api.limitLadderCompare(asOf || undefined),
+    enabled: compareActive,
+    staleTime: 60_000,
   })
   const handleOpenDimension = useCallback((kind: DimensionKind, value: string, sourceField?: string) => {
     if (!sourceField) return
@@ -2175,6 +2413,27 @@ function LimitLadderView({ search }: { search: string }) {
         }
         right={
           <div className="flex items-center gap-1">
+            {/* 与昨日晋级对比 (仅涨停方向) */}
+            {direction === 'up' && (
+              <button
+                onClick={() => {
+                  setCompareMode(v => {
+                    const next = !v
+                    storage.limitLadderCompare.set(next)
+                    return next
+                  })
+                }}
+                title="与昨日涨停晋级对比"
+                className={`px-2 py-1 rounded text-xs transition-colors ${
+                  compareMode
+                    ? 'bg-accent/15 text-accent font-medium'
+                    : 'text-muted hover:text-secondary'
+                }`}
+              >
+                晋级对比
+              </button>
+            )}
+
             {/* 展示模式: 卡片图/明细表格 — 胶囊式; 表格模式后端附带涨跌停池字段 */}
             <div className="flex items-center rounded-full bg-elevated/60 p-0.5">
               {(['chart', 'table'] as const).map(m => (
@@ -2331,9 +2590,18 @@ function LimitLadderView({ search }: { search: string }) {
         />
       )}
 
-      {/* 梯队列表 / 概念·行业分组列表 */}
+      {/* 梯队列表 / 概念·行业分组列表 / 昨日晋级对比 */}
       <div className="flex-1 overflow-y-auto px-4 py-3 space-y-2">
-        {groupBy === 'none' ? (
+        {compareActive ? (
+          <CompareView
+            data={compareData}
+            isLoading={compareLoading}
+            isError={compareError}
+            onRetry={refetchCompare}
+            onStockClick={handleStockClick}
+            filterKeys={filterKeys}
+          />
+        ) : groupBy === 'none' ? (
           sortedTiers.map(t => (
             <TierGroup
               key={t.boards}

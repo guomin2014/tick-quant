@@ -160,6 +160,9 @@ export const storage = {
   /** 连板梯队 展示模式: chart=卡片图, table=明细表格 */
   limitLadderViewMode:  kv<'chart' | 'table'>('limit-ladder-view-mode'),
 
+  /** 连板梯队 与昨日晋级对比视图开关 */
+  limitLadderCompare:   kv<boolean>('limit-ladder-compare'),
+
   /** 策略创建草稿（新建专用） */
   strategyDraft: kv<{ name: string; description: string; direction: string; style?: string; rules: string; code: string; step: number; strategyId: string; source?: 'ai' | 'custom' } | null>('strategy-draft'),
 

@@ -1691,6 +1691,49 @@ export interface LimitLadderResult {
   concept_reasons?: Record<string, string>
 }
 
+// ===== 连板晋级对比 =====
+export interface LimitCompareStock {
+  symbol: string
+  name?: string | null
+  change_pct?: number | null
+  /** 换手率(%) — enriched turnover_rate */
+  turnover_rate?: number | null
+  /** 首次涨停时间 HH:MM (fuyao 涨停池 limit_up_time) */
+  limit_time?: string | null
+  /** 涨停原因 (fuyao 涨停池 limit_up_reason) */
+  limit_reason?: string | null
+  /** 今日炸板: 昨日涨停股今日摸板未封 (signal_broken_limit_up), 仅 prev 侧有值 */
+  broken?: boolean
+}
+
+export interface LimitCompareRow {
+  /** 昨日板数 (昨日起算的连板数) */
+  prev_boards: number
+  prev_count: number
+  prev: LimitCompareStock[]
+  /** 今日板数 = prev_boards + 1 */
+  curr_boards: number
+  curr_count: number
+  curr: LimitCompareStock[]
+  /** 该层晋级率 = curr_count / prev_count */
+  rate: number | null
+  /** 该层炸板数 / 炸板率 (昨日涨停股今日炸板) */
+  broken_count?: number
+  broken_rate?: number | null
+}
+
+export interface LimitLadderCompare {
+  as_of: string
+  prev_date: string | null
+  prev_total: number
+  advance_total: number
+  advance_rate: number | null
+  /** 昨日涨停股今日炸板总数 / 炸板率 */
+  broken_total?: number
+  broken_rate?: number | null
+  rows: LimitCompareRow[]
+}
+
 // ===== Backtest =====
 export interface BacktestResult {
   run_id: string
@@ -4403,6 +4446,15 @@ export const api = {
     const qs = params.toString()
     return request<LimitLadderResult>(
       `/api/screener/limit-ladder${qs ? `?${qs}` : ''}`,
+    )
+  },
+
+  limitLadderCompare: (asOf?: string) => {
+    const params = new URLSearchParams()
+    if (asOf) params.set('as_of', asOf)
+    const qs = params.toString()
+    return request<LimitLadderCompare>(
+      `/api/screener/limit-ladder/compare${qs ? `?${qs}` : ''}`,
     )
   },
 
