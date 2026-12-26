@@ -5,6 +5,7 @@ import { api } from '@/lib/api'
 import { QK } from '@/lib/queryKeys'
 import { mergeMinuteSessions, minuteSource } from '@/lib/previewChartData'
 import { klineMinuteQueryOptions, klineMinuteRangeQueryOptions, minuteRefetchInterval } from '@/lib/kline'
+import { useCapabilityMatrix } from '@/lib/useSharedQueries'
 import { toast } from '@/components/Toast'
 import type { ChartRenderer } from '@/lib/chart-types'
 
@@ -44,13 +45,16 @@ export function StockMultiDayIntradayChart({
   priceLines,
 }: Props) {
   const queryClient = useQueryClient()
+  // 读路径不设门控 (本地有数据即可展示); minuteUsable 只决定能否实时拉取/补齐
+  const { data: matrix } = useCapabilityMatrix()
+  const minuteUsable = matrix?.capabilities?.find(c => c.id === 'minute')?.usable ?? true
   const history = useQuery({
     ...klineMinuteRangeQueryOptions(symbol, days, asOf),
     enabled: !!symbol,
   })
   const latest = useQuery({
     // 实时模式补今天的动态分钟线，回看模式只补所选交易日。
-    ...klineMinuteQueryOptions(symbol, asOf, !asOf),
+    ...klineMinuteQueryOptions(symbol, asOf, !asOf && minuteUsable),
     enabled: !!symbol,
     refetchInterval: minuteRefetchInterval(asOf ? undefined : refetchIntervalMs),
   })
@@ -85,7 +89,7 @@ export function StockMultiDayIntradayChart({
   const loading = sessions.length === 0 && (history.isLoading || latest.isLoading)
   const queryError = sessions.length === 0 ? history.error ?? latest.error : null
   const isIndex = history.data?.asset_type === 'index' || latest.data?.asset_type === 'index'
-  const canSync = !asOf && !isIndex
+  const canSync = !asOf && !isIndex && minuteUsable
   const syncing = canSync && syncMinute.isPending
   const hasLocalHistory = history.isSuccess && !history.isPlaceholderData
   // 缺口只按本地落库的历史 session 数计算: 当日实时 (latest, 盘中不落盘) 只合并进

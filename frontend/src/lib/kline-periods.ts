@@ -169,7 +169,6 @@ export function resolveSidePanel(
   config: StockPreviewPeriodsConfig,
   primary: ChartPeriodSpec,
   extensionIds: readonly string[],
-  minuteUsable: boolean,
 ): string {
   const selected = config.side_panel
   if (selected.startsWith('extension:')) {
@@ -183,8 +182,9 @@ export function resolveSidePanel(
   else if (primary.unit === 'week' || primary.unit === 'day') paired = 'daily'
   else paired = 'weekly'
 
+  // 分钟类副面板不再按数据源可用性跳过: 本地落盘数据可读, 无数据时面板自显示空态
   for (const id of [config.side_auto_pairs[primary.id], paired, 'intraday', 'daily', 'weekly']) {
-    if (id && id !== primary.id && (minuteUsable || !findPeriodSpec(config, id).requiresMinuteCap)) return id
+    if (id && id !== primary.id) return id
   }
   return 'daily'
 }

@@ -21,7 +21,7 @@ import { DatePicker } from '@/components/DatePicker'
 import { RuleEditor } from '@/components/monitor/RuleEditor'
 import { PriceAlertDialog } from '@/components/stock-analysis/PriceAlertDialog'
 import { buildMonitorPriceLines } from '@/lib/price-alerts'
-import { useCapabilityMatrix, usePreferences } from '@/lib/useSharedQueries'
+import { usePreferences } from '@/lib/useSharedQueries'
 import { useDialogBackdrop } from '@/lib/useDialogBackdrop'
 import { storage } from '@/lib/storage'
 import { navItemKey, type NavItem } from '@/lib/listNav'
@@ -128,9 +128,6 @@ export function StockPreviewDialogContent({ symbol, name, strategyDate, onClose,
   const panelId = useId()
   const sidePanelId = `${panelId}-side`
   const { data: prefs, isPending: preferencesLoading } = usePreferences()
-  const { data: matrix } = useCapabilityMatrix()
-  const minuteCap = matrix?.capabilities?.find(c => c.id === 'minute')
-  const minuteUsable = minuteCap ? !!minuteCap.usable : true
 
   const periodConfig = useMemo(
     () => normalizeStockPreviewPeriods(prefs?.stock_preview_periods),
@@ -408,7 +405,7 @@ export function StockPreviewDialogContent({ symbol, name, strategyDate, onClose,
   const effectiveMinuteKlineDays = activeSpec?.family === 'minute' ? minuteDaysFor(activeSpec) : 20
 
   const defaultSideVisible = periodConfig.side_intraday === 'always' || (periodConfig.side_intraday === 'daily_only' && isNativeDaily)
-  const sideId = activeSpec ? resolveSidePanel(sideConfig, activeSpec, sideExtensions.map(item => item.id), minuteUsable) : 'intraday'
+  const sideId = activeSpec ? resolveSidePanel(sideConfig, activeSpec, sideExtensions.map(item => item.id)) : 'intraday'
   const sideExtension = sideExtensions.find(item => sideId === `extension:${item.id}`)
   const sideSpec = useMemo(() => sideExtension ? undefined : findPeriodSpec(periodConfig, sideId), [sideExtension, periodConfig, sideId])
   const sideIsIntraday = sideSpec?.family === 'intraday'
@@ -434,17 +431,17 @@ export function StockPreviewDialogContent({ symbol, name, strategyDate, onClose,
   })
   const prefetchView = useMemo<PreviewPrefetch>(() => ({
     today, strategyDate, library: indicatorLibrary?.library,
-    primary: activeSpec && (minuteUsable || !activeSpec.requiresMinuteCap) ? {
+    primary: activeSpec ? {
       period: activeSpec, range: dateRange, historyRange: sharedDailyRange,
       days: isIntradayView ? effectiveIntradayDays : effectiveMinuteKlineDays,
       queryDays: sharedMinuteDays, indicators: true,
     } : undefined,
-    side: visibleSide && sideSpec && (minuteUsable || !sideSpec.requiresMinuteCap) ? {
+    side: visibleSide && sideSpec ? {
       period: sideSpec, range: sideDateRange, historyRange: sharedDailyRange,
       days: sideMinuteDays ?? sideDays, queryDays: sharedMinuteDays,
       indicators: sideIsIntraday || sideConfig.side_indicator_mode === 'custom',
     } : undefined,
-  }), [today, strategyDate, indicatorLibrary?.library, activeSpec, minuteUsable, dateRange, sharedDailyRange, isIntradayView,
+  }), [today, strategyDate, indicatorLibrary?.library, activeSpec, dateRange, sharedDailyRange, isIntradayView,
     effectiveIntradayDays, effectiveMinuteKlineDays, sharedMinuteDays, visibleSide, sideSpec, sideDateRange,
     sideMinuteDays, sideDays, sideIsIntraday, sideConfig.side_indicator_mode])
 
@@ -497,10 +494,6 @@ export function StockPreviewDialogContent({ symbol, name, strategyDate, onClose,
       setQuickError(built.error)
       return
     }
-    if (built.unit === 'minute' && !minuteUsable) {
-      setQuickError('当前分钟数据源不可用，请先在数据源设置中启用')
-      return
-    }
     setQuickError(null)
     if (!periodConfig.custom.some(c => c.id === built.id)) {
       setTempCustomPeriod(built)
@@ -541,7 +534,6 @@ export function StockPreviewDialogContent({ symbol, name, strategyDate, onClose,
   }
 
   const swapPeriods = activeSpec && sideSpec && sideSpec.family !== 'intraday' && activeSpec.id !== sideSpec.id
-    && (!activeSpec.requiresMinuteCap || minuteUsable) && (!sideSpec.requiresMinuteCap || minuteUsable)
     && allSidePeriods.some(spec => spec.id === activeSpec.id)
     ? () => {
         handleSelectPeriod(sideSpec.id)
@@ -561,7 +553,7 @@ export function StockPreviewDialogContent({ symbol, name, strategyDate, onClose,
     if (!symbol) return null
     const sideCustom = sideConfig.side_indicator_mode === 'custom'
     const lookbackDays = sideIsIntraday ? sideDays : sideMinuteDays
-    const toolbar = lookbackDays !== undefined && minuteUsable ? (
+    const toolbar = lookbackDays !== undefined ? (
       <div role="group" aria-label="副面板回看天数" className="inline-flex flex-wrap items-center gap-1.5">
         <span className="text-[11px] text-secondary">回看</span>
         <div className="inline-flex items-center rounded border border-border/60 bg-base/60 p-0.5">
@@ -589,10 +581,10 @@ export function StockPreviewDialogContent({ symbol, name, strategyDate, onClose,
       </div>
     )
     if (sideIsIntraday) {
-      if (!minuteUsable || !selectedDate) return <>
+      if (!selectedDate) return <>
         {header}
         <div role="status" className="stock-chart-body flex min-h-64 items-center justify-center px-3 text-center text-xs text-muted">
-          {!minuteUsable ? '分钟数据暂不可用，请前往「设置 → 数据源」配置。' : loading ? '分时加载中…' : '暂无可查看的交易日'}
+          {loading ? '分时加载中…' : '暂无可查看的交易日'}
         </div>
       </>
       const asOf = selectedDate < today ? selectedDate : undefined
@@ -791,13 +783,9 @@ export function StockPreviewDialogContent({ symbol, name, strategyDate, onClose,
         </div>
 
         <div>
-          <div className="mb-1.5 flex items-center justify-between text-[10px] font-medium text-muted">
-            <span>分钟周期</span>
-            {!minuteUsable && <span className="text-[10px] text-warning">需配置分钟源</span>}
-          </div>
+          <div className="mb-1.5 text-[10px] font-medium text-muted">分钟周期</div>
           <div className="grid grid-cols-5 gap-1">
             {minuteBuiltin.map(spec => {
-              const disabled = !minuteUsable
               const active = !isExtensionView && activeSpec?.id === spec.id
               return (
                 <button
@@ -805,9 +793,8 @@ export function StockPreviewDialogContent({ symbol, name, strategyDate, onClose,
                   type="button"
                   role="menuitemradio"
                   aria-checked={active}
-                  disabled={disabled}
                   onClick={() => handleSelectPeriod(spec.id)}
-                  className={`h-7 rounded px-1.5 text-xs transition-colors disabled:opacity-40 disabled:cursor-not-allowed ${
+                  className={`h-7 rounded px-1.5 text-xs transition-colors ${
                     active ? 'bg-accent/20 text-accent font-medium' : 'bg-elevated/50 text-foreground hover:bg-elevated'
                   }`}
                 >
@@ -835,7 +822,6 @@ export function StockPreviewDialogContent({ symbol, name, strategyDate, onClose,
           {(savedCustomSpecs.length > 0 || unsavedTempCustom) && (
             <div className="mb-1.5 flex flex-wrap gap-1">
               {[...savedCustomSpecs, ...(unsavedTempCustom ? [unsavedTempCustom] : [])].map(spec => {
-                const disabled = spec.requiresMinuteCap && !minuteUsable
                 const active = !isExtensionView && activeSpec?.id === spec.id
                 return (
                   <button
@@ -843,7 +829,6 @@ export function StockPreviewDialogContent({ symbol, name, strategyDate, onClose,
                     type="button"
                     role="menuitemradio"
                     aria-checked={active}
-                    disabled={disabled}
                     onClick={() => handleSelectPeriod(spec.id)}
                     className={`inline-flex h-6 items-center gap-1 rounded px-2 text-xs transition-colors disabled:opacity-40 ${
                       active ? 'bg-accent/20 text-accent font-medium' : 'bg-elevated/50 text-foreground hover:bg-elevated'
@@ -1085,7 +1070,6 @@ export function StockPreviewDialogContent({ symbol, name, strategyDate, onClose,
                     ) : (
                       <div ref={periodMenuRef} className="relative inline-flex flex-wrap items-center gap-0.5">
                         {pinnedKlineSpecs.map(spec => {
-                          const disabled = spec.family === 'minute' && !minuteUsable
                           const selected = !isExtensionView && activeSpec?.id === spec.id
                           return (
                             <button
@@ -1093,12 +1077,10 @@ export function StockPreviewDialogContent({ symbol, name, strategyDate, onClose,
                               id={`${panelId}-${spec.id}`}
                               type="button"
                               role="tab"
-                              disabled={disabled}
                               aria-selected={selected}
                               aria-controls={panelId}
-                              title={disabled ? '需在设置 → 数据源配置分钟数据能力' : spec.label}
                               onClick={() => handleSelectPeriod(spec.id)}
-                              className={`inline-flex h-6 max-w-full items-center gap-1 rounded px-2.5 text-[11px] transition-colors disabled:opacity-40 disabled:cursor-not-allowed ${
+                              className={`inline-flex h-6 max-w-full items-center gap-1 rounded px-2.5 text-[11px] transition-colors ${
                                 selected ? 'bg-accent/20 text-accent font-medium' : 'text-muted hover:text-secondary hover:bg-elevated/60'
                               }`}
                             >
@@ -1175,7 +1157,6 @@ export function StockPreviewDialogContent({ symbol, name, strategyDate, onClose,
                       periods={allSidePeriods}
                       extensions={sideExtensions}
                       primaryId={activePeriodId}
-                      minuteUsable={minuteUsable}
                       customIndicators={sideConfig.side_indicator_mode === 'custom'}
                       saving={preferencesLoading || saveSidePreferences.isPending}
                       expanded={visibleSide}

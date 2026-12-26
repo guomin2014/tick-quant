@@ -37,17 +37,16 @@ describe('kline-periods', () => {
     })
   })
 
-  it('按主图周期解析自动配对，并避开同周期和不可用的分钟数据', () => {
+  it('按主图周期解析自动配对（分钟类副面板不按数据源可用性跳过，本地数据可读）', () => {
     const config = normalizeStockPreviewPeriods({
       side_panel: 'auto',
       custom: [{ id: 'custom:3d', unit: 'day', multiplier: 3, label: '三日' }],
       side_auto_pairs: { monthly: 'custom:3d', daily: 'daily', m60: 'missing' },
     })
-    const resolve = (main: string, minuteUsable = true) =>
-      resolveSidePanel(config, findPeriodSpec(config, main), [], minuteUsable)
+    const resolve = (main: string) =>
+      resolveSidePanel(config, findPeriodSpec(config, main), [])
     expect(config.side_auto_pairs).toEqual({ monthly: 'custom:3d' })
     expect(resolve('daily')).toBe('intraday')
-    expect(resolve('daily', false)).toBe('weekly')
     expect(resolve('weekly')).toBe('daily')
     expect(resolve('yearly')).toBe('weekly')
     expect(resolve('monthly')).toBe('custom:3d')
@@ -60,9 +59,9 @@ describe('kline-periods', () => {
     const config = normalizeStockPreviewPeriods({ side_panel: 'extension:research', side_indicator_mode: 'custom' })
     const main = findPeriodSpec(config, 'daily')
     expect(config.side_indicator_mode).toBe('custom')
-    expect(resolveSidePanel(config, main, [], true)).toBe('intraday')
-    expect(resolveSidePanel(config, main, ['research'], true)).toBe('extension:research')
-    expect(resolveSidePanel({ ...config, side_panel: 'daily' }, main, [], true)).toBe('intraday')
+    expect(resolveSidePanel(config, main, [])).toBe('intraday')
+    expect(resolveSidePanel(config, main, ['research'])).toBe('extension:research')
+    expect(resolveSidePanel({ ...config, side_panel: 'daily' }, main, [])).toBe('intraday')
     expect(normalizeStockPreviewPeriods({ side_panel: 'custom:99d' }).side_panel).toBe('intraday')
   })
 

@@ -8,7 +8,6 @@ interface Props {
   periods: readonly ChartPeriodSpec[]
   extensions: ReadonlyArray<{ id: string; label: string }>
   primaryId: string
-  minuteUsable: boolean
   customIndicators: boolean
   saving: boolean
   expanded: boolean
@@ -23,7 +22,7 @@ const itemClass = 'flex min-h-7 min-w-0 items-center gap-1 rounded px-2 py-1 tex
 const toolClass = 'inline-flex h-6 shrink-0 items-center justify-center rounded px-1.5 text-[11px] text-secondary hover:bg-elevated hover:text-foreground focus-visible:outline focus-visible:outline-accent disabled:opacity-40'
 
 export function StockPreviewSideControls({
-  selected, label, periods, extensions, primaryId, minuteUsable, customIndicators, saving,
+  selected, label, periods, extensions, primaryId, customIndicators, saving,
   expanded, panelId, onSelect, onIndicatorModeChange, onSwap, onToggle,
 }: Props) {
   const [open, setOpen] = useState(false)
@@ -99,7 +98,7 @@ export function StockPreviewSideControls({
     <div role="group" aria-label={title} className="border-t border-border/60 px-1 py-1.5">
       <div className="px-1.5 pb-1 text-[10px] text-muted">{title}</div>
       <div className="grid grid-cols-5 gap-0.5">
-        {items.map(spec => option(spec.id, spec.label, spec.id === primaryId || (spec.requiresMinuteCap && !minuteUsable)))}
+        {items.map(spec => option(spec.id, spec.label, spec.id === primaryId))}
       </div>
     </div>
   )
@@ -152,10 +151,10 @@ export function StockPreviewSideControls({
           >
             <div className="grid grid-cols-2 gap-0.5 px-1 pb-1">
               {option('auto', '智能配对')}
-              {option('intraday', '分时', !minuteUsable)}
+              {option('intraday', '分时')}
             </div>
             {periodGroup('日线及以上', periods.filter(spec => spec.builtin && spec.family === 'daily_plus'))}
-            {periodGroup(minuteUsable ? '分钟 K' : '分钟 K · 需配置分钟源', periods.filter(spec => spec.builtin && spec.family === 'minute'))}
+            {periodGroup('分钟 K', periods.filter(spec => spec.builtin && spec.family === 'minute'))}
             {periodGroup('自定义周期', periods.filter(spec => !spec.builtin))}
             {extensions.length > 0 && (
               <div role="group" aria-label="扩展面板" className="grid border-t border-border/60 p-1">

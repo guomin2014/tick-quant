@@ -261,13 +261,15 @@ export function StockPanel({
 
   // 分钟 K 周期数据管道（复用多日分钟存储 + 实时最新分钟线 + 自动补齐）
   const minuteAsOf = explicitMinuteAsOf ?? (historicalStrategy ? strategyDate : undefined)
+  // 分钟K读路径不设能力门控: 本地 parquet 有数据即可展示, 源不可用只影响拉取。
+  // live 实时拉取与自动补齐仍要求 minuteUsable (源能供数)。
   const minuteHistory = useQuery({
     ...klineMinuteRangeQueryOptions(symbol, minuteQueryDays, minuteAsOf),
-    enabled: !!symbol && isMinutePeriod && !infoBarOnly && minuteUsable,
+    enabled: !!symbol && isMinutePeriod && !infoBarOnly,
   })
   const minuteLatest = useQuery({
-    ...klineMinuteQueryOptions(symbol, minuteAsOf, !minuteAsOf),
-    enabled: !!symbol && isMinutePeriod && !infoBarOnly && minuteUsable,
+    ...klineMinuteQueryOptions(symbol, minuteAsOf, minuteUsable && !minuteAsOf),
+    enabled: !!symbol && isMinutePeriod && !infoBarOnly,
     refetchInterval: minuteRefetchInterval(minuteAsOf ? undefined : refetchIntervalMs),
   })
   const qc = useQueryClient()
@@ -296,6 +298,9 @@ export function StockPanel({
 
   const localMinuteCount = minuteHistory.data?.sessions?.length ?? 0
   const minuteLoading = isMinutePeriod && minuteSessions.length === 0 && (minuteHistory.isLoading || minuteLatest.isLoading)
+  const minuteError = minuteSessions.length === 0 ? (minuteHistory.error ?? minuteLatest.error) : null
+  // 源不可用且本地确实没有数据时才走「去配置数据源」引导; 有数据则正常渲染
+  const minuteNoData = isMinutePeriod && !minuteLoading && minuteSessions.length === 0 && !minuteError
   useEffect(() => {
     if (!symbol || !isMinutePeriod || !minuteUsable || minuteAsOf || isMinuteIndex || infoBarOnly || skipMinuteAutoSync) return
     if (!minuteHistory.isSuccess || minuteHistory.isPlaceholderData || minuteLoading || localMinuteCount >= minuteQueryDays) return
@@ -388,7 +393,6 @@ export function StockPanel({
   const historicalShares = historicalQuote ? latestDisclosed(shares.data?.data, rangeEnd) : undefined
   const missingStrategyBar = strategyDate && rangeStart <= strategyDate && strategyDate <= rangeEnd
     && kline.isSuccess && !kline.isPlaceholderData && !rows.some(row => row.date === strategyDate)
-  const minuteError = minuteSessions.length === 0 ? (minuteHistory.error ?? minuteLatest.error) : null
   const chart = (
     <StockDailyKChart
       alignedLayout={pairedCharts || embedded}
@@ -418,9 +422,12 @@ export function StockPanel({
       externalRows={resampledRows}
       externalState={resampledRows ? {
         isLoading: isMinutePeriod ? minuteLoading : kline.isLoading,
-        isError: isMinutePeriod ? !!minuteError || !minuteUsable : kline.isError,
-        errorMessage: isMinutePeriod ? !minuteUsable ? MINUTE_UNAVAILABLE
-          : minuteError instanceof Error ? minuteError.message : '分钟数据加载失败' : undefined,
+        isError: isMinutePeriod ? !!minuteError || (!minuteUsable && minuteNoData) : kline.isError,
+        errorMessage: isMinutePeriod
+          ? minuteError instanceof Error ? minuteError.message
+            : !minuteUsable && minuteNoData ? MINUTE_UNAVAILABLE
+            : '分钟数据加载失败'
+          : undefined,
         indicatorSource: isMinutePeriod
           ? minuteSource(minuteHistory.data?.sessions, minuteHistory.dataUpdatedAt, minuteLatest.data, minuteLatest.dataUpdatedAt,
               minuteDays, minuteAsOf, period.multiplier)
@@ -466,7 +473,13 @@ export function StockPanel({
 
       {customizerOpen && <StockInfoBarCustomizer onClose={() => setCustomizerOpen(false)} />}
 
-      {infoBarOnly ? null : embedded ? chart : isMinutePeriod && !minuteUsable && !sidePanel ? (
+      {!infoBarOnly && !embedded && isMinutePeriod && !minuteUsable && minuteSessions.length > 0 && (
+        <p className="mb-2 rounded-btn border border-warning/30 bg-warning/5 px-3 py-1.5 text-[11px] text-warning">
+          分钟数据源暂不可用，仅展示本地已落盘的分钟数据
+        </p>
+      )}
+
+      {infoBarOnly ? null : embedded ? chart : isMinutePeriod && !minuteUsable && minuteNoData && !sidePanel ? (
         <div className="flex min-h-64 flex-col items-center justify-center gap-2 rounded-lg border border-border/70 bg-elevated/20 px-4 py-8 text-center text-xs text-secondary">
           <span>当前分钟数据源未启用或暂不支持分钟 K，请前往「设置 → 数据源」配置支持分钟数据的插件。</span>
         </div>
