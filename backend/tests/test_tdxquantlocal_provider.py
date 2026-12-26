@@ -102,9 +102,12 @@ def _minute_raw(dates: list[str], times: list, closes: list[float]) -> dict:
 # ---------------------------------------------------------------- client 单元
 
 def test_kline_batch_size_respects_page_and_bar_cap():
-    assert lc.kline_batch_size(2600) == 92      # 240000//2600=92 < 100
+    # 实测服务端单次响应上限 24000 根 (has_more 翻页), 1m count=480 → 24000//480=50
+    assert lc.kline_batch_size(480) == 50
+    assert lc.kline_batch_size(2600) == 9       # 24000//2600=9 < 100
     assert lc.kline_batch_size(3) == 100        # 页大小封顶
-    assert lc.kline_batch_size(9600) == 25      # 240000//9600
+    assert lc.kline_batch_size(9600) == 2       # 24000//9600
+    assert lc.kline_batch_size(240) == 100      # 24000//240=100 与页大小持平
     assert lc.kline_batch_size(0) == 50         # 区间模式保守值
     assert lc.kline_batch_size(-1) == 50
 

@@ -398,7 +398,7 @@ class TdxQuantLocalProvider:
     ) -> Iterator[pl.DataFrame]:
         """批量 count 模式拉日K → 内部契约(原始价, volume 手, amount 元)。
 
-        按 kline_batch_size(count) 切块(约100只/页 ∧ 24万根上限),
+        按 kline_batch_size(count) 切块(约100只/页 ∧ 2.4万根上限),
         每块一次 get_market_data; 深度受客户端盘后下载量限制, 只落实际返回。
         asset_type 支持 stock/index —— 指数代码 (.SH/.SZ) TDX 直接解析,
         实测 000001.SH=上证指数、399001.SZ=深证成指, 无需别名映射。

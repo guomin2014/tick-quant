@@ -442,7 +442,7 @@ export function MinuteSyncConfig({ hasCap, onJobStart, onClose }: { hasCap: bool
             </button>
           ))}
         </div>
-        <MinuteGapPanel key={gapAsset} asset={gapAsset} hasCap={hasMinuteCap} onJobStart={onJobStart} onReload={selectReloadTarget} />
+        <MinuteGapPanel key={gapAsset} asset={gapAsset} hasCap={hasMinuteCap} onReload={selectReloadTarget} />
       </div>
       <div className="flex shrink-0 items-center justify-between gap-3 border-t border-border bg-base/20 px-4 py-3 sm:px-5">
       {/* 区块 C: 清空 (危险操作, 独立分隔) */}

@@ -6,12 +6,12 @@
  * 白等几十秒且返回空。因此这里把缺口如实列出、明确标注可尝试补齐, 让用户
  * 知道「同步完成」不等于「数据完整」。
  */
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { AlertTriangle, CheckCircle2, Download, Loader2, RefreshCw, Search, ShieldCheck } from 'lucide-react'
 import { api, type MinuteGapDay, type MinuteGapRow } from '@/lib/api'
 import { QK } from '@/lib/queryKeys'
-import { toast } from '@/components/Toast'
+import { ActiveJobCard } from '@/components/data/ActiveJobCard'
 import './MinuteGapPanel.css'
 
 const PAGE = 10
@@ -27,12 +27,13 @@ const DAY_STATUS_CLASS: Record<MinuteGapDay['status'], string> = {
   missing: 'text-danger',
 }
 // 深度体检逐日表的列模板: 表头与行必须共用同一模板, auto 列会各自按内容定宽导致错位
-const DAY_GRID_COLS = 'grid-cols-[6.5rem_repeat(5,minmax(3.5rem,1fr))_3.5rem_5.5rem]'
+const DAY_GRID_COLS = 'grid-cols-[6.5rem_repeat(5,minmax(3.5rem,1fr))_3.5rem_9rem]'
+// 异常明细行列模板: 与上级缺口列表同构 (标的 / 指标列 / 操作), 列间有明确间距
+const DETAIL_GRID = 'grid grid-cols-[minmax(0,1.5fr)_3.5rem_6rem_5rem_4.5rem] items-center gap-x-3'
 
-export function MinuteGapPanel({ hasCap = true, onJobStart, onReload, asset = 'stock' }: {
+export function MinuteGapPanel({ hasCap = true, onReload, asset = 'stock' }: {
   asset?: 'stock' | 'etf'
   hasCap?: boolean
-  onJobStart?: (jobId: string) => void
   onReload?: (target: Pick<MinuteGapRow, 'symbol' | 'date'>) => void
 }) {
   const qc = useQueryClient()
@@ -59,13 +60,42 @@ export function MinuteGapPanel({ hasCap = true, onJobStart, onReload, asset = 's
   })
   const deepDays = useMemo(() => deep.data?.days ?? [], [deep.data])
   const anomalyDays = useMemo(() => deepDays.filter(d => d.status !== 'ok'), [deepDays])
+  const gapQueryKey = asset === 'etf' ? QK.etfMinuteGaps : QK.minuteGaps
+
+  // 补拉任务在弹窗内联跟踪进度 (不再回调 onJobStart 让父级关掉设置弹窗)
+  const [jobId, setJobId] = useState<string | null>(null)
+  const job = useQuery({
+    queryKey: QK.pipelineJob(jobId ?? ''),
+    queryFn: () => api.pipelineJob(jobId!),
+    enabled: !!jobId,
+    refetchInterval: (q) => {
+      const j = q.state.data
+      return j && (j.status === 'succeeded' || j.status === 'failed') ? false : 1_000
+    },
+  })
+  const jobFinished = !!job.data && (job.data.status === 'succeeded' || job.data.status === 'failed')
+  const jobRunning = !!jobId && !jobFinished
+  useEffect(() => {
+    if (!jobFinished) return
+    void qc.invalidateQueries({ queryKey: gapQueryKey })
+    void qc.invalidateQueries({ queryKey: QK.dataStatus })
+    void qc.invalidateQueries({ queryKey: QK.pipelineJobs })
+  }, [jobFinished, qc, gapQueryKey])
+
   const rangeRepair = useMutation({
     mutationFn: ({ start, end }: { start: string; end: string }) => api.syncMinuteRange(start, end),
     onSuccess: (result) => {
       qc.invalidateQueries({ queryKey: QK.pipelineJobs })
-      toast('已启动分钟K范围补拉，可在数据页查看进度', 'success')
-      onJobStart?.(result.job_id)
+      setJobId(result.job_id)
     },
+  })
+
+  // 深度体检逐日「查看详情」: 拉取该日缺席/不完整标的明细
+  const [detailDate, setDetailDate] = useState<string | null>(null)
+  const detail = useQuery({
+    queryKey: [...gapQueryKey, 'day-detail', detailDate],
+    queryFn: () => api.minuteGapDay(detailDate!, asset, 1000),
+    enabled: !!detailDate,
   })
 
   const all = gaps.data?.gaps ?? []
@@ -76,10 +106,9 @@ export function MinuteGapPanel({ hasCap = true, onJobStart, onReload, asset = 's
   const repairTargets = useMemo(() => filtered.map(({ symbol, date }) => ({ symbol, date })), [filtered])
   const repair = useMutation({
     mutationFn: (targets: typeof repairTargets) => asset === 'etf' ? api.repairMinuteGaps(targets, asset) : api.repairMinuteGaps(targets),
-    onSuccess: (result, targets) => {
+    onSuccess: (result) => {
       qc.invalidateQueries({ queryKey: QK.pipelineJobs })
-      toast(`已启动 ${targets.length} 条缺口的补拉，可在数据页查看进度`, 'success')
-      onJobStart?.(result.job_id)
+      setJobId(result.job_id)
     },
   })
   const pageCount = Math.max(1, Math.ceil(filtered.length / PAGE))
@@ -129,7 +158,7 @@ export function MinuteGapPanel({ hasCap = true, onJobStart, onReload, asset = 's
             <button
               type="button"
               onClick={() => repair.mutate(repairTargets)}
-              disabled={!hasCap || repairTargets.length === 0 || repair.isPending || gaps.isFetching}
+              disabled={!hasCap || repairTargets.length === 0 || repair.isPending || jobRunning || gaps.isFetching}
               className="inline-flex shrink-0 items-center gap-1.5 rounded-btn bg-accent/90 px-3 py-1.5 text-[11px] font-medium text-white hover:bg-accent disabled:opacity-40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/60"
             >
               {repair.isPending ? <Loader2 className="h-3 w-3 animate-spin" /> : <Download className="h-3 w-3" />}
@@ -139,7 +168,7 @@ export function MinuteGapPanel({ hasCap = true, onJobStart, onReload, asset = 's
           <button
             type="button"
             onClick={() => { setDeepOn(true); if (deepOn) void deep.refetch() }}
-            disabled={deep.isFetching || gaps.isFetching || repair.isPending}
+            disabled={deep.isFetching || gaps.isFetching || repair.isPending || jobRunning}
             title="从分钟K首个分区日到最新日线日逐日核对：日线有成交但分钟缺失或不完整的交易日记为异常"
             className="inline-flex shrink-0 items-center gap-1 rounded-btn border border-border px-2.5 py-1.5 text-[11px] text-secondary hover:text-accent disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/60"
           >
@@ -149,7 +178,7 @@ export function MinuteGapPanel({ hasCap = true, onJobStart, onReload, asset = 's
           <button
             type="button"
             onClick={() => gaps.refetch()}
-            disabled={gaps.isFetching || repair.isPending}
+            disabled={gaps.isFetching || repair.isPending || jobRunning}
             className="inline-flex shrink-0 items-center gap-1 rounded-btn border border-border px-2.5 py-1.5 text-[11px] text-secondary hover:text-accent disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/60"
           >
             <RefreshCw className={`h-3 w-3 ${gaps.isFetching ? 'animate-spin' : ''}`} />
@@ -157,6 +186,21 @@ export function MinuteGapPanel({ hasCap = true, onJobStart, onReload, asset = 's
           </button>
         </div>
       </div>
+
+      {jobId && job.data && (
+        <div className="space-y-1">
+          <ActiveJobCard job={job.data} />
+          {jobFinished && (
+            <button
+              type="button"
+              onClick={() => setJobId(null)}
+              className="text-[10px] text-muted hover:text-foreground"
+            >
+              关闭进度
+            </button>
+          )}
+        </div>
+      )}
 
       {deepOn && (
         <div className="space-y-2 rounded-card border border-border/60 p-3">
@@ -182,7 +226,7 @@ export function MinuteGapPanel({ hasCap = true, onJobStart, onReload, asset = 's
                 {anomalyDays.length > 0 && (
                   <button
                     type="button"
-                    disabled={!hasCap || rangeRepair.isPending || deep.isFetching}
+                    disabled={!hasCap || rangeRepair.isPending || jobRunning || deep.isFetching}
                     onClick={() => rangeRepair.mutate({ start: anomalyDays[0].date, end: anomalyDays[anomalyDays.length - 1].date })}
                     className="inline-flex shrink-0 items-center gap-1.5 rounded-btn bg-accent/90 px-3 py-1.5 text-[11px] font-medium text-white hover:bg-accent disabled:opacity-40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/60"
                   >
@@ -223,10 +267,17 @@ export function MinuteGapPanel({ hasCap = true, onJobStart, onReload, asset = 's
                         <span className="text-right font-mono whitespace-nowrap text-warning">{d.incomplete_symbols}</span>
                         <span className="text-right font-mono whitespace-nowrap text-warning">{d.missing_bars || '—'}</span>
                         <span className={`text-right whitespace-nowrap text-[10px] font-medium ${DAY_STATUS_CLASS[d.status]}`}>{DAY_STATUS_LABEL[d.status]}</span>
-                        <span className="text-right whitespace-nowrap">
+                        <span className="flex items-center justify-end gap-1 whitespace-nowrap">
                           <button
                             type="button"
-                            disabled={!hasCap || rangeRepair.isPending}
+                            onClick={() => setDetailDate(detailDate === d.date ? null : d.date)}
+                            className={`rounded-btn border px-2 py-1 text-[10px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/60 ${detailDate === d.date ? 'border-accent text-accent' : 'border-border text-secondary hover:border-accent hover:text-accent'}`}
+                          >
+                            {detailDate === d.date ? '收起详情' : '查看详情'}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={!hasCap || rangeRepair.isPending || jobRunning}
                             onClick={() => rangeRepair.mutate({ start: d.date, end: d.date })}
                             className="rounded-btn border border-border px-2 py-1 text-[10px] text-secondary hover:border-accent hover:text-accent disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/60"
                           >
@@ -238,8 +289,116 @@ export function MinuteGapPanel({ hasCap = true, onJobStart, onReload, asset = 's
                   </ul>
                 </div>
               )}
+              {detailDate && (
+                <div className="rounded-btn border border-accent/30 bg-accent/5 p-3 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-medium text-foreground">{detailDate} 异常明细</span>
+                    {detail.isFetching && <Loader2 className="h-3 w-3 animate-spin text-muted" />}
+                  </div>
+                  {detail.isError ? (
+                    <div className="text-[11px] text-danger">明细加载失败：{String((detail.error as Error)?.message ?? detail.error)}</div>
+                  ) : detail.data ? (
+                    <>
+                      <p className="text-[10px] text-muted">
+                        日线活跃 {detail.data.daily_active ?? '—'} 只 · 分钟覆盖 {detail.data.minute_symbols} 只
+                        {detail.data.absent_total != null && ` · 缺席 ${detail.data.absent_total} 只`}
+                        {` · 不完整 ${detail.data.incomplete_total} 只`}
+                      </p>
+                      {detail.data.absent.length > 0 && (
+                        <div className="space-y-1">
+                          <div className="text-[10px] font-medium text-warning">
+                            缺席标的（日线有成交但无分钟数据）{detail.data.absent_truncated && ` · 仅显示前 ${detail.data.absent.length} 条`}
+                          </div>
+                          <div className="max-h-40 overflow-auto rounded-btn border border-border/60">
+                            <div className={`${DETAIL_GRID} sticky top-0 z-10 border-b border-border/60 bg-surface px-2.5 py-1 text-[10px] font-medium text-muted`}>
+                              <span>标的</span>
+                              <span className="text-center">日K</span>
+                              <span className="text-right">覆盖/应有</span>
+                              <span className="text-right">缺失</span>
+                              <span className="text-right">操作</span>
+                            </div>
+                            <ul>
+                              {detail.data.absent.map(g => (
+                                <li key={g.symbol} className={`${DETAIL_GRID} border-b border-border/40 px-2.5 py-1.5 text-[11px] last:border-b-0`}>
+                                  <span className="min-w-0">
+                                    <span className="block truncate font-mono text-secondary">{g.symbol}</span>
+                                    <span className="block truncate text-[10px] text-muted">{g.name ?? '—'}</span>
+                                  </span>
+                                  <span className="text-center text-[10px] text-secondary">{g.daily_exists == null ? '—' : g.daily_exists ? '有' : '无'}</span>
+                                  <span className="text-right font-mono whitespace-nowrap text-muted">0/{g.missing_bars}</span>
+                                  <span className="text-right font-mono whitespace-nowrap text-warning">缺 {g.missing_bars} 根</span>
+                                  <span className="text-right">
+                                    <button
+                                      type="button"
+                                      disabled={!hasCap || repair.isPending || jobRunning}
+                                      onClick={() => { if (detailDate) repair.mutate([{ symbol: g.symbol, date: detailDate }]) }}
+                                      className="rounded-btn border border-border px-2 py-0.5 text-[10px] text-secondary hover:border-accent hover:text-accent disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/60"
+                                    >
+                                      补齐
+                                    </button>
+                                  </span>
+                                </li>
+                              ))}
+                            </ul>
+                          </div>
+                        </div>
+                      )}
+                      {detail.data.incomplete.length > 0 && (
+                        <div className="space-y-1">
+                          <div className="text-[10px] font-medium text-warning">
+                            不完整标的{detail.data.incomplete_truncated && ` · 仅显示前 ${detail.data.incomplete.length} 条`}
+                          </div>
+                          <div className="max-h-48 overflow-auto rounded-btn border border-border/60">
+                            <div className={`${DETAIL_GRID} sticky top-0 z-10 border-b border-border/60 bg-surface px-2.5 py-1 text-[10px] font-medium text-muted`}>
+                              <span>标的</span>
+                              <span className="text-center">日K</span>
+                              <span className="text-right">覆盖/应有</span>
+                              <span className="text-right">缺失</span>
+                              <span className="text-right">操作</span>
+                            </div>
+                            <ul>
+                              {detail.data.incomplete.map(g => (
+                                <li key={g.symbol} className={`${DETAIL_GRID} border-b border-border/40 px-2.5 py-1.5 text-[11px] last:border-b-0`}>
+                                  <span className="min-w-0">
+                                    <span className="block truncate font-mono text-secondary">{g.symbol}</span>
+                                    <span className="block truncate text-[10px] text-muted">{g.name ?? '—'}</span>
+                                  </span>
+                                  <span className="text-center text-[10px] text-secondary">{g.daily_exists == null ? '—' : g.daily_exists ? '有' : '无'}</span>
+                                  <span className="text-right font-mono whitespace-nowrap text-warning">{g.covered_bars ?? g.actual_bars}/{g.expected_bars}</span>
+                                  <span className="text-right font-mono whitespace-nowrap text-warning">缺 {g.missing_bars} 根</span>
+                                  <span className="text-right">
+                                    <button
+                                      type="button"
+                                      disabled={!hasCap || repair.isPending || jobRunning}
+                                      onClick={() => { if (detailDate) repair.mutate([{ symbol: g.symbol, date: detailDate }]) }}
+                                      className="rounded-btn border border-border px-2 py-0.5 text-[10px] text-secondary hover:border-accent hover:text-accent disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/60"
+                                    >
+                                      补齐
+                                    </button>
+                                  </span>
+                                </li>
+                              ))}
+                            </ul>
+                          </div>
+                        </div>
+                      )}
+                      {detail.data.absent.length === 0 && detail.data.incomplete.length === 0 && (
+                        <span className="flex items-center gap-1 text-[11px] text-bear">
+                          <CheckCircle2 className="h-3.5 w-3.5" />
+                          该日未发现异常标的
+                        </span>
+                      )}
+                    </>
+                  ) : (
+                    <div className="flex items-center gap-2 py-1 text-[11px] text-muted">
+                      <Loader2 className="h-3 w-3 animate-spin" />
+                      正在扫描该日明细…
+                    </div>
+                  )}
+                </div>
+              )}
               <p className="text-[10px] leading-relaxed text-muted">
-                深度口径：以日线有成交的标的为期望集合，分钟分区缺失或有标的缺席/不完整即记为异常；缺席规模按日汇总，「补拉此日/范围」按整日全市场重拉（只增不改）。
+                深度口径：以日线有成交的标的为期望集合，分钟分区缺失或有标的缺席/不完整即记为异常；缺席规模按日汇总，「补拉此日/范围」按整日全市场重拉（只增不改），「补齐」按单标的补拉。
               </p>
             </>
           ) : null}

@@ -11,7 +11,8 @@ import { MinuteSyncConfig } from './MinuteSyncConfig'
 vi.mock('@/lib/api', () => ({ api: {
   preferences: vi.fn(), dataStatus: vi.fn(), migrateMinuteToRaw: vi.fn(),
   updateMinuteSync: vi.fn(), syncMinute: vi.fn(), syncMinuteRange: vi.fn(),
-  clearMinute: vi.fn(), minuteGaps: vi.fn(), syncMinuteSingle: vi.fn(), repairMinuteGaps: vi.fn(), reloadMinuteDay: vi.fn(),
+  clearMinute: vi.fn(), minuteGaps: vi.fn(), minuteGapDay: vi.fn(), pipelineJob: vi.fn(),
+  syncMinuteSingle: vi.fn(), repairMinuteGaps: vi.fn(), reloadMinuteDay: vi.fn(),
 } }))
 vi.mock('@/components/Toast', () => ({ toast: vi.fn() }))
 
@@ -49,6 +50,19 @@ beforeEach(() => {
   })
   vi.mocked(api.updateMinuteSync).mockResolvedValue(prefs)
   vi.mocked(api.minuteGaps).mockResolvedValue(report)
+  vi.mocked(api.minuteGapDay).mockResolvedValue({
+    date: '2026-10-20', status: 'incomplete', daily_active: 3, minute_symbols: 2,
+    expected_bars: 240, absent_total: 1,
+    absent: [{ symbol: '000777.SZ', name: '测试股', daily_exists: true, missing_bars: 240 }],
+    absent_truncated: false,
+    incomplete_total: 1,
+    incomplete: [{ symbol: '000001.SZ', name: '平安银行', daily_exists: true, date: '2026-10-20', actual_bars: 171, covered_bars: 170, expected_bars: 240, missing_bars: 70, first_time: '09:30', last_time: '13:49' }],
+    incomplete_truncated: false,
+  })
+  vi.mocked(api.pipelineJob).mockResolvedValue({
+    id: 'repair-job', status: 'running', stage: 'sync_minute', progress: 40, stage_pct: 40,
+    log: [], started_at: null, finished_at: null, duration_s: null, result: null, error: null,
+  })
   vi.mocked(api.syncMinute).mockResolvedValue({ job_id: 'minute-job', status: 'started' })
   vi.mocked(api.syncMinuteRange).mockResolvedValue({ job_id: 'range-job', status: 'started' })
   vi.mocked(api.repairMinuteGaps).mockResolvedValue({ job_id: 'repair-job', status: 'started' })
@@ -266,7 +280,10 @@ it('一键补齐覆盖当前筛选的全部分页, 保留同一标的不同交�
   expect(api.repairMinuteGaps).toHaveBeenCalledTimes(1)
   expect(api.repairMinuteGaps).toHaveBeenCalledWith(repeated.map(({ symbol, date }) => ({ symbol, date })))
   expect(api.syncMinuteSingle).not.toHaveBeenCalled()
-  expect(onJobStart).toHaveBeenCalledWith('repair-job')
+  // 补拉任务在弹窗内联展示进度, 不再回调父级关闭弹窗
+  expect(onJobStart).not.toHaveBeenCalled()
+  expect(api.pipelineJob).toHaveBeenCalledWith('repair-job')
+  expect(host.textContent).toContain('运行中')
 })
 
 it('单行补齐只提交该标的和交易日', async () => {
@@ -275,7 +292,8 @@ it('单行补齐只提交该标的和交易日', async () => {
   await click('下一页')
   await click('尝试补齐')
   expect(api.repairMinuteGaps).toHaveBeenCalledWith([{ symbol: rows[10].symbol, date: rows[10].date }])
-  expect(onJobStart).toHaveBeenCalledWith('repair-job')
+  expect(onJobStart).not.toHaveBeenCalled()
+  expect(api.pipelineJob).toHaveBeenCalledWith('repair-job')
 })
 
 it('一键补齐遵守代码筛选, 无匹配项时不能发起任务', async () => {
@@ -301,6 +319,32 @@ it('批量启动期间禁用重复操作, 失败后显示原因并恢复按钮',
   expect(host.querySelector('[role="alert"]')?.textContent).toContain('已有数据任务正在运行')
   expect([...host.querySelectorAll('button')].find(b => b.textContent?.includes('一键补齐'))?.disabled).toBe(false)
   expect(onJobStart).not.toHaveBeenCalled()
+})
+
+it('深度体检查看详情列出缺席与不完整标的, 可单独补齐', async () => {
+  vi.mocked(api.minuteGaps).mockImplementation(async params =>
+    params?.deep
+      ? {
+          ...report, gaps: [],
+          days: [{
+            date: '2026-10-20', status: 'incomplete', daily_active: 3, minute_symbols: 2,
+            expected_bars: 240, absent: 1, incomplete_symbols: 1, missing_bars: 70,
+          }],
+        }
+      : report)
+  await render()
+  await click('深度体检')
+  await click('查看详情')
+  expect(api.minuteGapDay).toHaveBeenCalledWith('2026-10-20', 'stock', 1000)
+  expect(host.textContent).toContain('缺席标的')
+  expect(host.textContent).toContain('000777.SZ')
+  expect(host.textContent).toContain('不完整标的')
+  expect(host.textContent).toContain('170/240')
+  const fills = [...host.querySelectorAll('button')].filter(b => b.textContent === '补齐')
+  expect(fills).toHaveLength(2)
+  await act(async () => fills[0].click())
+  await settle()
+  expect(api.repairMinuteGaps).toHaveBeenCalledWith([{ symbol: '000777.SZ', date: '2026-10-20' }])
 })
 
 it('体检加载时显示扫描进度', async () => {

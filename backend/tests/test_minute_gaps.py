@@ -291,6 +291,76 @@ def test_deep_scan_empty_minute_dir_returns_empty(tmp_path):
     assert r["mode"] == "deep"
 
 
+# ---------- 单日深度明细 scan_minute_gap_day ----------
+
+def test_gap_day_detail_lists_absent_and_incomplete(tmp_path):
+    """查看详情口径: 缺席标的逐只列出, 不完整标的带覆盖明细; 日线零成交不计入缺席。"""
+    from app.services.minute_gaps import scan_minute_gap_day
+
+    minute_dir, daily_dir = tmp_path / "kline_minute", tmp_path / "kline_daily"
+    _write_partition(minute_dir, "2026-10-20", _full_day("A.SZ") + _full_day("B.SZ")[:100])
+    _write_daily_multi(daily_dir, "2026-10-20", [("A.SZ", 100), ("B.SZ", 100), ("C.SZ", 100), ("D.SZ", 0)])
+
+    r = scan_minute_gap_day(minute_dir, "2026-10-20", today=_BJ, now_hm=(20, 0))
+
+    assert r["status"] == "incomplete"
+    assert r["daily_active"] == 3
+    assert r["minute_symbols"] == 2
+    assert r["absent"] == ["C.SZ"]
+    assert r["absent_total"] == 1
+    assert r["absent_truncated"] is False
+    assert [i["symbol"] for i in r["incomplete"]] == ["B.SZ"]
+    assert r["incomplete"][0]["actual_bars"] == 100
+    assert r["incomplete"][0]["covered_bars"] == 100
+    assert r["incomplete"][0]["missing_bars"] == 140
+    assert r["incomplete_total"] == 1
+
+
+def test_gap_day_detail_missing_partition_absent_is_all_active(tmp_path):
+    """整日无分钟分区: 缺席 = 全部日线活跃标的。"""
+    from app.services.minute_gaps import scan_minute_gap_day
+
+    minute_dir, daily_dir = tmp_path / "kline_minute", tmp_path / "kline_daily"
+    _write_daily_multi(daily_dir, "2026-10-22", [("A.SZ", 100), ("B.SZ", 100)])
+
+    r = scan_minute_gap_day(minute_dir, "2026-10-22", today=_BJ, now_hm=(20, 0))
+
+    assert r["status"] == "missing"
+    assert r["absent"] == ["A.SZ", "B.SZ"]
+    assert r["absent_total"] == 2
+    assert r["minute_symbols"] == 0
+    assert r["incomplete"] == []
+
+
+def test_gap_day_detail_ok_day_and_invalid_date(tmp_path):
+    from app.services.minute_gaps import scan_minute_gap_day
+
+    minute_dir, daily_dir = tmp_path / "kline_minute", tmp_path / "kline_daily"
+    _write_partition(minute_dir, "2026-10-21", _full_day("A.SZ") + _full_day("B.SZ"))
+    _write_daily_multi(daily_dir, "2026-10-21", [("A.SZ", 100), ("B.SZ", 100)])
+
+    r = scan_minute_gap_day(minute_dir, "2026-10-21", today=_BJ, now_hm=(20, 0))
+    assert r["status"] == "ok"
+    assert r["absent"] == [] and r["incomplete"] == []
+
+    assert scan_minute_gap_day(minute_dir, "not-a-date", today=_BJ, now_hm=(20, 0)) is None
+    assert scan_minute_gap_day(minute_dir, "2026-13-40", today=_BJ, now_hm=(20, 0)) is None
+
+
+def test_gap_day_detail_truncates_with_total(tmp_path):
+    from app.services.minute_gaps import scan_minute_gap_day
+
+    minute_dir, daily_dir = tmp_path / "kline_minute", tmp_path / "kline_daily"
+    _write_partition(minute_dir, "2026-10-20", _full_day("A.SZ"))
+    _write_daily_multi(daily_dir, "2026-10-20", [("A.SZ", 100), ("B.SZ", 100), ("C.SZ", 100)])
+
+    r = scan_minute_gap_day(minute_dir, "2026-10-20", today=_BJ, now_hm=(20, 0), limit=1)
+
+    assert r["absent_total"] == 2
+    assert r["absent"] == ["B.SZ"]
+    assert r["absent_truncated"] is True
+
+
 # ---------- /api/kline/minute 的 local_partial 返回 ----------
 
 def _fake_req(repo):

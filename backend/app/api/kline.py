@@ -1861,6 +1861,52 @@ def get_minute_gaps(
     return result
 
 
+@router.get("/minute-gap-day")
+def get_minute_gap_day(
+    request: Request,
+    date: str = Query(..., description="交易日 YYYY-MM-DD"),
+    asset_type: Literal["stock", "etf"] = "stock",
+    limit: int = Query(500, ge=1, le=2000, description="absent/incomplete 各自最多返回的标的数"),
+):
+    """深度体检单日明细: 该交易日缺席 (日线活跃但分钟无数据) 与不完整标的列表。
+
+    与 /minute-gaps?deep=true 同一判定口径, 供前端逐日「查看详情」;
+    只读本地分区, 不触发补拉。
+    """
+    from app.services.minute_gaps import daily_dir_for, daily_symbols, scan_minute_gap_day
+
+    repo = request.app.state.repo
+    now = cn_now()
+    minute_dir = repo.store.data_dir / ("kline_etf_minute" if asset_type == "etf" else "kline_minute")
+    result = scan_minute_gap_day(
+        minute_dir, date, today=cn_today(), now_hm=(now.hour, now.minute), limit=limit,
+    )
+    if result is None:
+        raise HTTPException(status_code=400, detail="date 必须为 YYYY-MM-DD")
+
+    # 补齐名称 / 日K存在性 / 缺根数: absent 由纯代码升级为明细行
+    all_syms = list(result["absent"]) + [r["symbol"] for r in result["incomplete"]]
+    names = repo.get_name_map(all_syms) if all_syms else {}
+    daily_set = daily_symbols(daily_dir_for(minute_dir), date)
+
+    def _daily_exists(sym: str) -> bool | None:
+        return (sym in daily_set) if daily_set is not None else None
+
+    result["absent"] = [
+        {
+            "symbol": s,
+            "name": names.get(s),
+            "daily_exists": _daily_exists(s),
+            "missing_bars": result["expected_bars"],
+        }
+        for s in result["absent"]
+    ]
+    for row in result["incomplete"]:
+        row["name"] = names.get(row["symbol"])
+        row["daily_exists"] = _daily_exists(row["symbol"])
+    return result
+
+
 @router.post("/minute-migrate")
 async def minute_migrate(request: Request):
     """存量分钟K迁移为原始口径并启用读取时复权 (幂等, 见 services/minute_adjust)。

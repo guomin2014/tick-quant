@@ -328,6 +328,39 @@ export interface MinuteGapRow {
   last_time: string | null
 }
 
+/** 深度体检单日明细里「缺席」标的的一行: 日线活跃但分钟完全无数据 */
+export interface MinuteGapAbsentRow {
+  symbol: string
+  name: string | null
+  /** 当日日线分区是否有该标的记录; null = 日线分区缺失/不可读 */
+  daily_exists: boolean | null
+  /** 缺根数 = 当日应有根数 (分钟零覆盖) */
+  missing_bars: number
+}
+
+/** 深度体检单日明细里「不完整」标的的一行 (与 MinuteGapRow 同口径, 附名称/日K存在性) */
+export interface MinuteGapDayAnomaly extends MinuteGapRow {
+  name?: string | null
+  daily_exists?: boolean | null
+}
+
+/** 深度体检单日明细: 缺席 (日线活跃但分钟无数据) 与不完整标的列表 */
+export interface MinuteGapDayDetail {
+  date: string
+  status: 'ok' | 'incomplete' | 'missing'
+  /** 日线有成交的标的数; null = 日线缺失或无法核对 */
+  daily_active: number | null
+  minute_symbols: number
+  expected_bars: number
+  /** 日线活跃但分钟缺席的标的总数; null = 无法核对 */
+  absent_total: number | null
+  absent: MinuteGapAbsentRow[]
+  absent_truncated: boolean
+  incomplete_total: number
+  incomplete: MinuteGapDayAnomaly[]
+  incomplete_truncated: boolean
+}
+
 export interface PriceLimitInfo {
   rate: number
   limit_up: number | null
@@ -3575,6 +3608,11 @@ export const api = {
       limit?: number
     }>(`/api/kline/minute-gaps${qs ? `?${qs}` : ''}`)
   },
+  /** 深度体检单日明细: 该交易日缺席/不完整标的列表 (只读本地分区) */
+  minuteGapDay: (date: string, asset_type: 'stock' | 'etf' = 'stock', limit = 500) =>
+    request<MinuteGapDayDetail>(
+      `/api/kline/minute-gap-day?date=${encodeURIComponent(date)}&asset_type=${asset_type}&limit=${limit}`,
+    ),
   updatePipelinePullTypes: (cfg: Partial<Pick<Preferences, 'pipeline_pull_a_share' | 'pipeline_pull_etf' | 'pipeline_pull_index'>>) =>
     request<{
       pipeline_pull_a_share: boolean

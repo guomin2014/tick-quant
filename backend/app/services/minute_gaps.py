@@ -109,6 +109,21 @@ def daily_dir_for(minute_dir: Path) -> Path:
     return minute_dir.parent / ("kline_etf_daily" if minute_dir.name == "kline_etf_minute" else "kline_daily")
 
 
+def daily_symbols(daily_dir: Path, date_str: str) -> set[str] | None:
+    """当日日线分区出现过的全部标的 (不限成交), None = 分区缺失或不可读。"""
+    part = daily_dir / f"date={date_str}" / "part.parquet"
+    if not part.exists():
+        return None
+    try:
+        return set(
+            pl.read_parquet(part, glob=False, columns=["symbol"])["symbol"]
+            .drop_nulls().to_list()
+        )
+    except Exception as e:  # noqa: BLE001
+        logger.warning("分钟体检日线标的读取失败 %s: %s", part, e)
+        return None
+
+
 def _session_bars(expected: int) -> pl.Expr:
     """兼容开盘/收盘标记法。早午各自核对，两端都出现不能抵消中间缺口。"""
     stamp = pl.col("datetime")
@@ -306,6 +321,81 @@ def scan_minute_coverage_deep(
         "summary_by_date": sorted(by_date.values(), key=lambda c: c["date"]),
         "truncated": truncated,
         "limit": limit,
+    }
+
+
+def scan_minute_gap_day(
+    minute_dir: Path,
+    date_str: str,
+    *,
+    today: _date,
+    now_hm: tuple[int, int],
+    limit: int = MAX_GAP_ROWS,
+) -> dict | None:
+    """单日深度口径明细: 缺席标的列表 + 不完整标的行 (供前端「查看详情」)。
+
+    与 scan_minute_coverage_deep 同一判定口径, 但返回符号级明细而非计数。
+    absent/incomplete 均按 limit 截断并附总数; 分区缺失时 absent = 全部日线活跃标的。
+    """
+    try:
+        trade_date = _date.fromisoformat(date_str)
+    except (TypeError, ValueError):
+        return None
+    if trade_date.isoformat() != date_str:
+        return None
+    daily_dir = daily_dir_for(minute_dir)
+    expected = expected_bars_for(trade_date, today, now_hm)
+    active = _daily_active_symbols(daily_dir, date_str)
+    part = minute_dir / f"date={date_str}" / "part.parquet"
+
+    present: set[str] = set()
+    absent_set: set[str] = set()
+    incomplete_rows: list[dict] = []
+    if expected > 0:
+        if active is not None:
+            absent_set = set(active)
+        if part is not None:
+            try:
+                df = _read_minute_activity(part, None)
+            except Exception as e:  # noqa: BLE001
+                logger.warning("分钟缺口明细读取失败 %s: %s", part, e)
+                df = None
+            if df is not None:
+                groups = minute_groups(df, trade_date, expected)
+                present = set(groups["symbol"])
+                absent_set -= present
+                bad, _ = _incomplete(groups, active, expected)
+                for row in bad.sort(["covered", "symbol"]).iter_rows(named=True):
+                    incomplete_rows.append({
+                        "symbol": row["symbol"],
+                        "actual_bars": int(row["n"]),
+                        "covered_bars": int(row["covered"]),
+                        "expected_bars": expected,
+                        "missing_bars": max(0, expected - int(row["covered"])),
+                        "first_time": row["first"].strftime("%H:%M") if row["first"] else None,
+                        "last_time": row["last"].strftime("%H:%M") if row["last"] else None,
+                    })
+
+    status = "ok"
+    if expected > 0:
+        if not part or not present:
+            status = "missing"
+        elif absent_set or incomplete_rows:
+            status = "incomplete"
+
+    absent_sorted = sorted(absent_set)
+    return {
+        "date": date_str,
+        "status": status,
+        "daily_active": len(active) if active is not None else None,
+        "minute_symbols": len(present),
+        "expected_bars": expected,
+        "absent_total": len(absent_set) if active is not None else None,
+        "absent": absent_sorted[:limit],
+        "absent_truncated": len(absent_set) > limit,
+        "incomplete_total": len(incomplete_rows),
+        "incomplete": incomplete_rows[:limit],
+        "incomplete_truncated": len(incomplete_rows) > limit,
     }
 
 
