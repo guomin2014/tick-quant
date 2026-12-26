@@ -145,6 +145,25 @@ it('按日重拉支持体检未列出的日期，提交精确日期和去重后�
   expect(onJobStart).toHaveBeenCalledWith('reload-job')
 })
 
+it('拉取模式是独立于按日重拉的全局配置，代码留空时提交空标的列表', async () => {
+  await render()
+  const form = host.querySelector('form')!
+  const modeGroup = host.querySelector<HTMLElement>('[role="group"][aria-label="拉取模式"]')!
+  expect(modeGroup.compareDocumentPosition(form) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  const full = [...modeGroup.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent === '全量')!
+  const incremental = [...modeGroup.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent === '增量')!
+  expect(full.getAttribute('aria-pressed')).toBe('true')
+  await act(async () => incremental.click())
+  await settle()
+  expect(api.updateMinuteSync).toHaveBeenCalledWith(false, 5, undefined, 'incremental')
+  const day = form.querySelector<HTMLInputElement>('input[type="date"]')!
+  const start = form.querySelector<HTMLButtonElement>('button[type="submit"]')!
+  await fill(day, '2024-09-06')
+  expect(start.disabled).toBe(false)
+  await click('开始重拉')
+  expect(api.reloadMinuteDay).toHaveBeenCalledExactlyOnceWith('2024-09-06', [])
+})
+
 it('体检行带入重拉范围，等待任务期间防重复，失败时保留填写内容', async () => {
   let reject!: (error: Error) => void
   vi.mocked(api.reloadMinuteDay).mockImplementation(() => new Promise((_, fail) => { reject = fail }))

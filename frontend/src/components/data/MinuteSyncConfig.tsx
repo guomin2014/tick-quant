@@ -38,8 +38,8 @@ export function MinuteSyncConfig({ hasCap, onJobStart, onClose }: { hasCap: bool
   const hasMinuteData = (minuteStats?.trading_days ?? 0) > 0
   const rawBasis = minuteStats?.raw_basis
   const update = useMutation({
-    mutationFn: ({ enabled, days, segmentDays }: { enabled: boolean; days: number; segmentDays?: number }) =>
-      api.updateMinuteSync(enabled, days, segmentDays),
+    mutationFn: ({ enabled, days, segmentDays, reloadMode }: { enabled: boolean; days: number; segmentDays?: number; reloadMode?: 'full' | 'incremental' }) =>
+      api.updateMinuteSync(enabled, days, segmentDays, reloadMode),
     onSuccess: () => qc.invalidateQueries({ queryKey: QK.preferences }),
   })
 
@@ -47,6 +47,8 @@ export function MinuteSyncConfig({ hasCap, onJobStart, onClose }: { hasCap: bool
   const enabled = prefs.data?.minute_sync_enabled ?? false
   const days = prefs.data?.minute_sync_days ?? 5
   const segmentDays = prefs.data?.minute_sync_segment_days ?? 20
+  // 全局拉取模式: 作用于所有全市场分钟K拉取; 显式指定标的的请求不受影响
+  const reloadMode = prefs.data?.minute_reload_mode ?? 'full'
   const [localDays, setLocalDays] = useState(days)
   const [localSegment, setLocalSegment] = useState(segmentDays)
 
@@ -122,7 +124,7 @@ export function MinuteSyncConfig({ hasCap, onJobStart, onClose }: { hasCap: bool
     : rangeStart && rangeEnd && rangeStart > rangeEnd ? '结束日期须在开始日期当天或之后。' : ''
   const canFetchRange = hasMinuteCap && !!rangeStart && !!rangeEnd && !rangeError && !startingJob
   const reloadSymbols = [...new Set(reloadCodes.toUpperCase().split(/[,，、\s]+/).filter(Boolean))]
-  const canReload = hasMinuteCap && reloadSymbols.length > 0 && reloadDate !== '' && reloadDate <= today && !startingJob
+  const canReload = hasMinuteCap && reloadDate !== '' && reloadDate <= today && !startingJob
   const selectReloadTarget = ({ symbol, date }: { symbol: string; date: string }) => {
     setReloadCodes(symbol)
     setReloadDate(date)
@@ -314,6 +316,33 @@ export function MinuteSyncConfig({ hasCap, onJobStart, onClose }: { hasCap: bool
         </div>
       )}
 
+      {/* 全局拉取模式: 作用于所有全市场分钟K拉取 (自动/手动同步、按日期范围、按日重拉留空代码); 显式指定标的的请求不受影响 */}
+      <div className="space-y-2 border-t border-border/60 pt-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <span className="text-xs font-medium text-foreground">拉取模式</span>
+          <div className="flex overflow-hidden rounded-btn border border-border" role="group" aria-label="拉取模式">
+            {([['full', '全量'], ['incremental', '增量']] as const).map(([value, label]) => (
+              <button
+                key={value}
+                type="button"
+                aria-pressed={reloadMode === value}
+                disabled={!hasMinuteCap || update.isPending}
+                onClick={() => update.mutate({ enabled, days: localDays, reloadMode: value })}
+                className={`px-3 py-1.5 text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent/60 disabled:opacity-50 ${reloadMode === value ? 'bg-accent/15 text-accent font-medium' : 'text-secondary hover:text-foreground'}`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        </div>
+        <p className="text-[11px] leading-relaxed text-muted">
+          {reloadMode === 'full'
+            ? '全量：所有分钟K拉取请求当日日线有数据的全部标的，拉到的数据覆盖本地记录。'
+            : '增量：所有分钟K拉取仅请求日线有数据但分钟异常的标的，拉到的数据覆盖本地记录。'}
+          {' '}设置自动保存。
+        </p>
+      </div>
+
       <form aria-labelledby={`${tabId}-reload-title`} className="space-y-3 border-y border-border/60 py-4"
         onSubmit={event => {
           event.preventDefault()
@@ -321,13 +350,13 @@ export function MinuteSyncConfig({ hasCap, onJobStart, onClose }: { hasCap: bool
         }}>
         <div className="space-y-1">
           <h3 id={`${tabId}-reload-title`} className="text-sm font-medium text-foreground">按日重拉</h3>
-          <p className="text-xs leading-relaxed text-secondary">用当前分钟源补齐和更新指定交易日。源未返回的分钟保留本地记录。</p>
+          <p className="text-xs leading-relaxed text-secondary">用当前分钟源补齐和更新指定交易日，源返回的分钟覆盖本地记录，源未返回的分钟保留。</p>
         </div>
         <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,10rem)_auto] sm:items-end">
           <label className="block min-w-0 text-xs text-secondary">
             股票或 ETF 代码
-            <input type="text" required value={reloadCodes} disabled={!hasMinuteCap || reload.isPending}
-              placeholder="如 600000.SH, 510300.SH" autoComplete="off" spellCheck={false}
+            <input type="text" value={reloadCodes} disabled={!hasMinuteCap || reload.isPending}
+              placeholder="留空 = 按拉取模式拉取全市场" autoComplete="off" spellCheck={false}
               aria-describedby={`${tabId}-reload-codes-help`}
               onChange={event => { setReloadCodes(event.target.value); reload.reset() }}
               className="mt-1.5 min-h-11 w-full min-w-0 rounded-btn border border-border bg-base px-3 font-mono text-sm text-foreground placeholder:text-secondary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/60 disabled:opacity-50" />
@@ -345,7 +374,7 @@ export function MinuteSyncConfig({ hasCap, onJobStart, onClose }: { hasCap: bool
             {reload.isPending ? '正在启动…' : '开始重拉'}
           </button>
         </div>
-        <p id={`${tabId}-reload-codes-help`} className="text-xs text-secondary">多只标的用逗号或空格分隔。</p>
+        <p id={`${tabId}-reload-codes-help`} className="text-xs text-secondary">多只标的用逗号或空格分隔；留空则按拉取模式拉取全市场当日标的（覆盖本地分钟记录）。</p>
         {!hasMinuteCap && <p className="text-xs text-secondary">配置可用的分钟数据源后即可重拉。</p>}
         {reload.isError && <p role="alert" className="rounded-btn border border-danger/30 bg-danger/5 px-3 py-2 text-xs text-foreground">{reload.error instanceof Error ? reload.error.message : '启动重拉失败，请重试。'}</p>}
         {reload.isSuccess && <p role="status" className="text-xs text-secondary">任务已启动，可在数据页查看进度。</p>}

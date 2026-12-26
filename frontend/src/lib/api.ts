@@ -2794,6 +2794,8 @@ export interface Preferences {
   minute_sync_enabled: boolean
   minute_sync_days: number
   minute_sync_segment_days: number
+  /** 分钟K拉取模式: full=所有有日K标的, incremental=仅分钟异常标的 */
+  minute_reload_mode?: 'full' | 'incremental'
   minute_refresh_enabled: boolean
   minute_refresh_interval: number
   daily_data_provider?: string
@@ -3548,13 +3550,14 @@ export const api = {
       method: 'PUT',
       body: JSON.stringify({ daily_batch_compress: enabled }),
     }),
-  updateMinuteSync: (enabled: boolean, days: number, segmentDays?: number) =>
+  updateMinuteSync: (enabled: boolean, days: number, segmentDays?: number, reloadMode?: 'full' | 'incremental') =>
     request<Preferences>('/api/settings/preferences/minute-sync', {
       method: 'PUT',
       body: JSON.stringify({
         minute_sync_enabled: enabled,
         minute_sync_days: days,
         ...(segmentDays != null ? { minute_sync_segment_days: segmentDays } : {}),
+        ...(reloadMode != null ? { minute_reload_mode: reloadMode } : {}),
       }),
     }),
 
@@ -4091,10 +4094,10 @@ export const api = {
         ...(tradeDate ? { trade_date: tradeDate } : {}),
       }),
     }),
-  reloadMinuteDay: (date: string, symbols: string[]) =>
+  reloadMinuteDay: (date: string, symbols: string[], mode?: 'full' | 'incremental') =>
     request<{ status: string; job_id: string }>('/api/kline/reload_minute_day', {
       method: 'POST',
-      body: JSON.stringify({ date, symbols }),
+      body: JSON.stringify({ date, symbols, ...(mode ? { mode } : {}) }),
     }),
   repairMinuteGaps: (targets: Pick<MinuteGapRow, 'symbol' | 'date'>[] | string[], asset_type: 'stock' | 'etf' = 'stock') =>
     request<{ status: string; job_id: string }>('/api/kline/repair_minute_gaps', {

@@ -445,6 +445,16 @@ def get_minute_sync_segment_days() -> int:
     """
     return max(5, min(30, load().get("minute_sync_segment_days", 20)))
 
+
+def get_minute_reload_mode() -> str:
+    """分钟K拉取的拉取模式: full=所有有日K标的, incremental=仅日线有数据但分钟异常的标的。
+
+    作用于所有全市场分钟拉取 (自动/手动同步、按日期范围、按日重拉留空代码);
+    显式指定标的的请求不受影响。默认 full。
+    """
+    mode = load().get("minute_reload_mode", "full")
+    return mode if mode in ("full", "incremental") else "full"
+
 # ===== 盘中分钟增量刷新 (Expert 专有) =====
 
 # 稳态轮为 intraday.universe 单请求增量, 无脉冲并发, 间隔可低至 3s;

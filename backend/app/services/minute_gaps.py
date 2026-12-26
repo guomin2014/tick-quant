@@ -399,6 +399,63 @@ def scan_minute_gap_day(
     }
 
 
+def anomaly_symbol_sets(
+    minute_dir: Path, date_str: str, *, today: _date, now_hm: tuple[int, int],
+) -> tuple[set[str], set[str]]:
+    """深度体检口径的当日异常标的全集: (缺席, 不完整), 不截断。
+
+    供按日重拉「增量」模式解析标的池; 与 scan_minute_gap_day 同一判定,
+    但返回集合而非明细行。expected<=0 (未开盘) 或日线分区缺失时缺席集为空。
+    """
+    try:
+        trade_date = _date.fromisoformat(date_str)
+    except (TypeError, ValueError):
+        return set(), set()
+    if trade_date.isoformat() != date_str:
+        return set(), set()
+    expected = expected_bars_for(trade_date, today, now_hm)
+    if expected <= 0:
+        return set(), set()
+    daily_dir = daily_dir_for(minute_dir)
+    active = _daily_active_symbols(daily_dir, date_str)
+    absent = set(active) if active is not None else set()
+    part = minute_dir / f"date={date_str}" / "part.parquet"
+    if not part.exists():
+        return absent, set()
+    try:
+        df = _read_minute_activity(part, None)
+    except Exception as e:  # noqa: BLE001
+        logger.warning("分钟缺口明细读取失败 %s: %s", part, e)
+        return absent, set()
+    groups = minute_groups(df, trade_date, expected)
+    absent -= set(groups["symbol"])
+    bad, _ = _incomplete(groups, active, expected)
+    return absent, set(bad["symbol"].to_list())
+
+
+def reload_scope_symbols(
+    data_dir: Path, date_str: str, mode: str, *, today: _date, now_hm: tuple[int, int],
+) -> dict[str, list[str]]:
+    """按日重拉的全市场标的池解析, 按资产分组。
+
+    mode=full: 当日日线分区出现过的全部标的 (有日K即拉, 不限成交);
+    mode=incremental: 深度体检口径的缺席 ∪ 不完整标的 (日线活跃但分钟异常)。
+    """
+    out: dict[str, list[str]] = {}
+    for asset, minute_name in (("stock", "kline_minute"), ("etf", "kline_etf_minute")):
+        minute_dir = data_dir / minute_name
+        if mode == "full":
+            syms = daily_symbols(daily_dir_for(minute_dir), date_str) or set()
+        else:
+            absent, incomplete = anomaly_symbol_sets(
+                minute_dir, date_str, today=today, now_hm=now_hm,
+            )
+            syms = absent | incomplete
+        if syms:
+            out[asset] = sorted(syms)
+    return out
+
+
 def estimate_missing_bars(frame: pl.DataFrame, trade_date: _date, symbols: list[str], now: datetime) -> int:
     """逐标的、逐交易时段估算缺根，兼容分钟源对开盘边界的不同标记。"""
     if trade_date.weekday() >= 5:

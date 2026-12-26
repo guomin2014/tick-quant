@@ -1532,7 +1532,12 @@ async def repair_minute_gaps(request: Request, body: dict):
 
 @router.post("/reload_minute_day")
 async def reload_minute_day(request: Request, body: dict):
-    """按交易日重拉指定股票和 ETF，补缺并更新源返回的分钟。"""
+    """按交易日重拉指定股票和 ETF，补缺并更新源返回的分钟。
+
+    symbols 非空 = 显式标的列表; 为空时按全局「拉取模式」偏好
+    (minute_reload_mode) 解析全市场标的池 (full=当日日线全部标的,
+    incremental=深度体检异常标的), body.mode 可作显式覆盖。
+    """
     value = body.get("date")
     try:
         day = date.fromisoformat(value)
@@ -1541,20 +1546,35 @@ async def reload_minute_day(request: Request, body: dict):
     if day.isoformat() != value or day > cn_today():
         raise HTTPException(status_code=400, detail="交易日必须为 YYYY-MM-DD 且不能在未来")
 
-    symbols = body.get("symbols")
-    if not isinstance(symbols, list) or not symbols or any(
-        not isinstance(symbol, str) or not symbol.strip() for symbol in symbols
-    ):
-        raise HTTPException(status_code=400, detail="请输入股票或 ETF 代码")
-    _reject_over_limit(symbols, "minute")
-
     repo = request.app.state.repo
-    groups = {}
-    for symbol in dict.fromkeys(value.strip().upper() for value in symbols):
-        asset = repo.resolve_asset_type(symbol)
-        if asset not in {"stock", "etf"}:
-            raise HTTPException(status_code=400, detail="按日重拉仅支持股票和 ETF")
-        groups.setdefault(asset, []).append(symbol)
+    symbols = body.get("symbols")
+    if symbols is not None and not isinstance(symbols, list):
+        raise HTTPException(status_code=400, detail="symbols 必须为标的代码列表")
+    groups: dict[str, list[str]] = {}
+    if symbols:
+        if any(not isinstance(symbol, str) or not symbol.strip() for symbol in symbols):
+            raise HTTPException(status_code=400, detail="请输入股票或 ETF 代码")
+        _reject_over_limit(symbols, "minute")
+        for symbol in dict.fromkeys(value.strip().upper() for value in symbols):
+            asset = repo.resolve_asset_type(symbol)
+            if asset not in {"stock", "etf"}:
+                raise HTTPException(status_code=400, detail="按日重拉仅支持股票和 ETF")
+            groups.setdefault(asset, []).append(symbol)
+    else:
+        # 代码留空 = 全市场重拉, 范围由全局「拉取模式」偏好决定
+        # (body.mode 仅作显式覆盖, 非法值回退到偏好)。
+        from app.services import minute_gaps, preferences
+
+        mode = body.get("mode")
+        if mode not in ("full", "incremental"):
+            mode = preferences.get_minute_reload_mode()
+        now = cn_now()
+        groups = minute_gaps.reload_scope_symbols(
+            repo.store.data_dir, day.isoformat(), mode,
+            today=cn_today(), now_hm=(now.hour, now.minute),
+        )
+        if not groups:
+            raise HTTPException(status_code=400, detail="该交易日没有符合重拉条件的标的")
     quotes = getattr(request.app.state, "quote_service", None)
     return await trigger_minute_sync(
         repo, request.app.state.capabilities, reload_target=(day, groups),
@@ -1581,7 +1601,7 @@ async def trigger_minute_sync(
         run_with_capacity,
         try_acquire_run_slot,
     )
-    from app.services.preferences import get_minute_sync_days
+    from app.services.preferences import get_minute_reload_mode, get_minute_sync_days
     from app.tickflow.pools import get_pool
 
     targeted = repair_symbols is not None or reload_target is not None
@@ -1684,6 +1704,7 @@ async def trigger_minute_sync(
                         written = kline_sync.sync_and_persist_minute(
                             universe, repo, capset, date_range=date_range,
                             on_chunk_done=_on_chunk, on_updated=on_minute_updated, audit=audit,
+                            pull_scope=get_minute_reload_mode(),
                         )
                         return audit.finish(universe, date_range, _on_check) if audit.folders else {"minute_rows": written}
                     if repair_symbols is not None:
@@ -1695,6 +1716,7 @@ async def trigger_minute_sync(
                         force_full_days=repair_symbols is not None,
                         asset_type=repair_asset if repair_symbols is not None else None,
                         on_chunk_done=_on_chunk, audit=audit,
+                        pull_scope=None if repair_symbols is not None else get_minute_reload_mode(),
                     )
                     return audit.finish(universe, None, _on_check) if audit.folders else {"minute_rows": written}
                 finally:

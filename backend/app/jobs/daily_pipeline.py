@@ -705,6 +705,7 @@ def run_now(
         written = kline_sync.sync_and_persist_minute(
             minute_symbols, repo, capset, days=minute_days,
             on_chunk_done=_minute_chunk_progress, audit=audit,
+            pull_scope=preferences.get_minute_reload_mode(),
         )
         minute_result = audit.finish(minute_symbols, None, _minute_check) if audit.folders else {"minute_rows": written}
         msg = f"分钟 K 完成，新增或更新 {minute_result['minute_rows']} 根"

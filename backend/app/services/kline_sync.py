@@ -1691,6 +1691,40 @@ def _migrate_symbol_to_date_partition(repo: KlineRepository, minute_table: str =
         return True
 
 
+def _pull_scope_symbols(
+    repo: KlineRepository, asset_type: AssetType, symbols: list[str],
+    start_time: datetime, end_time: datetime, mode: str,
+) -> list[str] | None:
+    """按全局拉取模式收窄分钟拉取标的池; None = 窗口内无日线分区, 无法判定, 不过滤。
+
+    mode=full: 窗口内当日日线分区出现过的全部标的 (有日K即拉, 不限成交);
+    mode=incremental: 深度体检口径的缺席 ∪ 不完整标的 (日线活跃但分钟异常)。
+    """
+    from app.services import minute_gaps
+
+    data_dir = repo.store.data_dir
+    minute_dir = data_dir / ("kline_etf_minute" if asset_type == "etf" else "kline_minute")
+    daily_dir = minute_gaps.daily_dir_for(minute_dir)
+    d1 = (start_time.astimezone(CN_TZ) if start_time.tzinfo else start_time).date()
+    d2 = (end_time.astimezone(CN_TZ) if end_time.tzinfo else end_time).date()
+    lo, hi = d1.isoformat(), d2.isoformat()
+    days = [p.parent.name[5:] for p in daily_dir.glob("date=*/part.parquet")
+            if lo <= p.parent.name[5:] <= hi]
+    if not days:
+        return None
+    now = cn_now()
+    scope: set[str] = set()
+    for ds in days:
+        if mode == "full":
+            scope |= minute_gaps.daily_symbols(daily_dir, ds) or set()
+        else:
+            absent, incomplete = minute_gaps.anomaly_symbol_sets(
+                minute_dir, ds, today=cn_today(), now_hm=(now.hour, now.minute))
+            scope |= absent | incomplete
+    keep = set(symbols)
+    return [s for s in symbols if s in scope]
+
+
 def sync_and_persist_minute(
     symbols: list[str],
     repo: KlineRepository,
@@ -1706,6 +1740,7 @@ def sync_and_persist_minute(
     expected_source: MinuteSourceStamp | None = None,
     on_updated: Callable[[str], None] | None = None,
     audit: MinuteAudit | None = None,
+    pull_scope: str | None = None,
 ) -> int:
     """同步分钟 K 并存到 Parquet。返回写入行数。
 
@@ -1716,6 +1751,8 @@ def sync_and_persist_minute(
     force_full_days=True 时强制回溯 days 自然日 (不增量补, 用于个股补齐历史)。
     repair_date 指定北京时间的单日窗口，只补缺失记录，返回实际新增根数。
     date_range 按北京时间取指定起止日，过滤越界数据后分批合并。
+    pull_scope=full/incremental 时按全局拉取模式把标的池收窄到窗口内
+    有日K (full) 或分钟异常 (incremental) 的标的; None 不过滤。
     未指定资产类型时按维表拆分股票/ETF，分别取数、落盘与刷新视图。
     """
     if not symbols:
@@ -1738,6 +1775,7 @@ def sync_and_persist_minute(
                         extend_backward=extend_backward, force_full_days=force_full_days,
                         asset_type=asset, repair_date=repair_date, date_range=date_range,
                         expected_source=source_stamp, on_updated=on_updated, audit=audit,
+                        pull_scope=pull_scope,
                     )
             return written
         asset_type = "stock"
@@ -1792,6 +1830,18 @@ def sync_and_persist_minute(
         start_time = last_dt or datetime.combine(
             end_time.date() - timedelta(days=calendar_days), clock_time(9, 25), CN_TZ,
         )
+
+    # 全局拉取模式: 按拉取窗口收窄标的池 (原地更新, 使 audit.finish 的覆盖口径
+    # 与实际拉取集合一致)。显式标的请求不传 pull_scope, 不受影响。
+    if pull_scope in ("full", "incremental"):
+        scoped = _pull_scope_symbols(repo, asset_type, symbols, start_time, end_time, pull_scope)
+        if scoped is not None:
+            symbols[:] = scoped
+            if not symbols:
+                # 窗口内没有符合模式的标的: 不拉取也不留待核对分区, 避免误报覆盖不完整
+                if audit is not None:
+                    audit.folders.discard(minute_dir)
+                return 0
 
     limit = resolve_limit(
         capset,

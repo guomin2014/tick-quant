@@ -76,6 +76,7 @@ def test_repair_deduplicates_symbols_and_forces_historical_window(repair_env):
     assert kwargs["days"] == 10
     assert kwargs["force_full_days"] is True
     assert kwargs["extend_backward"] is False
+    assert kwargs["pull_scope"] is None   # 显式标的补拉不受重拉模式影响
     assert env.store.get(result["job_id"])["result"] == {"minute_rows": 480, "universe_size": 2}
     env.pool.assert_not_called()
     env.refresh.assert_called_once_with(env.repo, "kline_minute")
@@ -99,6 +100,7 @@ def test_manual_minute_range_runs_the_market_pool_for_the_requested_dates(repair
     args, kwargs = env.sync.call_args
     assert args[0] == ["510300.SH", "600000.SH", "600519.SH"]
     assert kwargs["date_range"] == (date(2026, 10, 19), date(2026, 10, 20))
+    assert kwargs["pull_scope"] == "full"   # 默认重拉模式
     env.pool.assert_called_once_with("watchlist")
     job = env.store.get(job_id)
     assert job["result"] == {"minute_rows": 480, "universe_size": 3}
@@ -154,10 +156,120 @@ def test_day_reload_routes_selected_assets_and_reports_progress(repair_env, monk
     {"date": "2026-10-22", "symbols": ["600000.SH"]},
     {"date": "2026-10-20", "symbols": []},
     {"date": "2026-10-20", "symbols": ["000001.SH"]},
+    {"date": "2026-10-20"},
+    {"date": "2026-10-20", "symbols": [], "mode": "bogus"},
 ])
 def test_day_reload_rejects_invalid_targets(repair_env, monkeypatch, body):
     monkeypatch.setattr(kline, "cn_today", lambda: date(2026, 10, 21))
     response = repair_env.client.post("/api/kline/reload_minute_day", json=body)
+    assert response.status_code == 400
+    assert repair_env.store.active_id() is None
+
+
+def _write_minute_day(data_dir, date_str, rows):
+    """rows: [(symbol, datetime), ...]"""
+    part = data_dir / "kline_minute" / f"date={date_str}"
+    part.mkdir(parents=True, exist_ok=True)
+    pl.DataFrame({
+        "symbol": [s for s, _ in rows],
+        "datetime": [d for _, d in rows],
+    }).write_parquet(part / "part.parquet")
+
+
+def _full_day_datetimes(day: date) -> list[datetime]:
+    """240 根完整交易日分钟: 09:30-11:29 + 13:00-14:57。"""
+    base = datetime(day.year, day.month, day.day)
+    return [base.replace(hour=9, minute=30) + timedelta(minutes=i) for i in range(120)] + [
+        base.replace(hour=13, minute=0) + timedelta(minutes=i) for i in range(120)
+    ]
+
+
+def _seed_reload_scope(env):
+    """日线: 3 只股票 (1 只零成交) + 1 只 ETF; 分钟: 1 只完整 + 1 只残缺。"""
+    data_dir = env.repo.store.data_dir
+    day_str = "2026-10-20"
+    day = date(2026, 10, 20)
+    daily = data_dir / "kline_daily" / f"date={day_str}"
+    daily.mkdir(parents=True, exist_ok=True)
+    pl.DataFrame({
+        "symbol": ["600000.SH", "600519.SH", "000002.SZ", "300001.SZ"],
+        "volume": [100.0, 200.0, 50.0, 0.0],
+        "amount": [1000.0, 2000.0, 500.0, 0.0],
+    }).write_parquet(daily / "part.parquet")
+    etf_daily = data_dir / "kline_etf_daily" / f"date={day_str}"
+    etf_daily.mkdir(parents=True, exist_ok=True)
+    pl.DataFrame({
+        "symbol": ["510300.SH"], "volume": [10.0], "amount": [100.0],
+    }).write_parquet(etf_daily / "part.parquet")
+    stamps = _full_day_datetimes(day)
+    rows = [("600000.SH", d) for d in stamps]
+    rows += [("000002.SZ", stamps[i]) for i in range(10)]
+    _write_minute_day(data_dir, day_str, rows)
+
+
+@pytest.mark.parametrize(("mode", "expected_groups"), [
+    ("full", {
+        "stock": ["000002.SZ", "300001.SZ", "600000.SH", "600519.SH"],
+        "etf": ["510300.SH"],
+    }),
+    ("incremental", {
+        "stock": ["000002.SZ", "600519.SH"],
+        "etf": ["510300.SH"],
+    }),
+])
+def test_day_reload_mode_resolves_market_scope(repair_env, monkeypatch, mode, expected_groups):
+    env = repair_env
+    _seed_reload_scope(env)
+    captured = {}
+
+    def reload(repo, capset, day, groups, *, on_chunk_done, before_write, on_updated):
+        captured["groups"] = groups
+        return {"minute_rows": 0, "minute_added": 0, "minute_updated": 0,
+                "minute_received": 0, "minute_missing": 0}
+
+    monkeypatch.setattr(kline, "cn_today", lambda: date(2026, 10, 21))
+    monkeypatch.setattr(kline, "cn_now", lambda: datetime(2026, 10, 21, 15, 0))
+    monkeypatch.setattr(kline.kline_sync, "reload_minute_day", reload)
+    response = env.client.post("/api/kline/reload_minute_day", json={
+        "date": "2026-10-20", "symbols": [], "mode": mode,
+    })
+    assert response.status_code == 200, response.text
+    job_id = response.json()["job_id"]
+    wait_for(lambda: env.store.get(job_id)["status"] == "succeeded")
+    assert captured["groups"] == expected_groups
+    env.sync.assert_not_called()
+
+
+def test_day_reload_mode_falls_back_to_global_pref(repair_env, monkeypatch):
+    """body 未带 mode 时按全局 minute_reload_mode 偏好解析标的池。"""
+    env = repair_env
+    _seed_reload_scope(env)
+    captured = {}
+
+    def reload(repo, capset, day, groups, *, on_chunk_done, before_write, on_updated):
+        captured["groups"] = groups
+        return {"minute_rows": 0, "minute_added": 0, "minute_updated": 0,
+                "minute_received": 0, "minute_missing": 0}
+
+    monkeypatch.setattr(preferences, "load", lambda: {"minute_reload_mode": "incremental"})
+    monkeypatch.setattr(kline, "cn_today", lambda: date(2026, 10, 21))
+    monkeypatch.setattr(kline, "cn_now", lambda: datetime(2026, 10, 21, 15, 0))
+    monkeypatch.setattr(kline.kline_sync, "reload_minute_day", reload)
+    response = env.client.post("/api/kline/reload_minute_day", json={
+        "date": "2026-10-20", "symbols": [],
+    })
+    assert response.status_code == 200, response.text
+    job_id = response.json()["job_id"]
+    wait_for(lambda: env.store.get(job_id)["status"] == "succeeded")
+    assert captured["groups"] == {"stock": ["000002.SZ", "600519.SH"], "etf": ["510300.SH"]}
+
+
+def test_day_reload_mode_rejects_when_no_symbols_match(repair_env, monkeypatch):
+    env = repair_env
+    monkeypatch.setattr(kline, "cn_today", lambda: date(2026, 10, 21))
+    response = env.client.post("/api/kline/reload_minute_day", json={
+        "date": "2026-10-20", "symbols": [], "mode": "incremental",
+    })
     assert response.status_code == 400
     assert repair_env.store.active_id() is None
 
