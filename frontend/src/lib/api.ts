@@ -507,6 +507,10 @@ export interface IndexQuote {
   low?: number | null
   volume?: number | null
   amount?: number | null
+  /** 看板指数卡扩展: 板块组涨跌家数与成交额 (元), amount_change 为较前一交易日增减 */
+  up_count?: number | null
+  down_count?: number | null
+  amount_change?: number | null
   timestamp?: number | null
   [key: string]: any
 }

@@ -693,7 +693,7 @@ function MonitorMenu({ stock, direction, sealMode, monitorRule, anchorRect, hasD
 
 // ===== 过滤（多选） =====
 
-type FilterKey = 'limit_up' | 'broken' | 'failed' | 'limit_down' | 'recovery' | 'main' | 'chinext' | 'star' | 'bj' | 'st'
+export type FilterKey = 'limit_up' | 'broken' | 'failed' | 'limit_down' | 'recovery' | 'main' | 'chinext' | 'star' | 'bj' | 'st'
 
 const STATUS_TABS_UP: { key: FilterKey; label: string }[] = [
   { key: 'limit_up', label: '涨停' },
@@ -719,7 +719,7 @@ const BOARD_TABS: { key: FilterKey; label: string }[] = [
   { key: 'st', label: 'ST' },
 ]
 
-function matchFilter(stock: LimitLadderStock, key: FilterKey): boolean {
+export function matchFilter(stock: LimitLadderStock, key: FilterKey): boolean {
   const s = stock.symbol
   const n = (stock.name ?? '').toUpperCase()
   switch (key) {
@@ -736,11 +736,11 @@ function matchFilter(stock: LimitLadderStock, key: FilterKey): boolean {
     case 'main':
       return !/^(300|301|688)/.test(s) && !/\.BJ$/.test(s) && !n.includes('ST')
     case 'chinext':
-      return /^(300|301)/.test(s)
+      return /^(300|301)/.test(s) && !n.includes('ST')
     case 'star':
-      return /^688/.test(s)
+      return /^688/.test(s) && !n.includes('ST')
     case 'bj':
-      return /\.BJ$/.test(s)
+      return /\.BJ$/.test(s) && !n.includes('ST')
     case 'st':
       return n.includes('ST')
   }

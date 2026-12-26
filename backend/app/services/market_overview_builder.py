@@ -31,6 +31,16 @@ from app.services.screener import ScreenerService
 
 _DIMENSION_SEP = re.compile(r"[、,，;；|/\s]+")
 
+# 看板指数卡的涨跌家数/成交额按「板块组」聚合 (成分口径近似):
+# 上证指数=沪市全部(沪主板+科创板), 深证成指=深市全部(深主板+创业板),
+# 创业板指/科创综指=对应单板块。与 _board() 的分桶一一对应。
+INDEX_BOARD_GROUPS: dict[str, tuple[str, ...]] = {
+    "000001.SH": ("沪主板", "科创板"),
+    "399001.SZ": ("深主板", "创业板"),
+    "399006.SZ": ("创业板",),
+    "000680.SH": ("科创板",),
+}
+
 
 # ================================================================
 # 通用工具
@@ -151,6 +161,78 @@ def _index_quotes(repo, quote_service, as_of: date | None = None) -> list[dict]:
             "change_amount": _finite(r.get("change_amount")),
         })
     return out
+
+
+def _prev_day_board_amounts(svc: ScreenerService, as_of: date) -> dict[str, float]:
+    """前一交易日 enriched 分区的分板块成交额合计 (窄读 symbol+amount 两列)。
+
+    返回 {板块名: 成交额}; 找不到前一分区或读取失败时返回空 dict,
+    调用方据此把成交额增减置 None (不伪造 0 增减)。
+    """
+    days = svc._prior_partition_dates(as_of, 1)
+    if not days:
+        return {}
+    target = (
+        svc.repo.store.data_dir / svc._enriched_dirname
+        / f"date={days[0].isoformat()}" / "part.parquet"
+    )
+    if not target.exists():
+        return {}
+    try:
+        df = (
+            pl.scan_parquet(target, glob=False)
+            .select(
+                pl.col("symbol").cast(pl.Utf8),
+                pl.col("amount").cast(pl.Float64, strict=False),
+            )
+            .collect()
+        )
+    except Exception:  # noqa: BLE001
+        return {}
+    out: dict[str, float] = {}
+    for sym, amt in df.iter_rows():
+        if amt is None:
+            continue
+        b = _board(sym or "")
+        out[b] = out.get(b, 0.0) + amt
+    return out
+
+
+def _index_market_stats(
+    boards: list[dict],
+    indices: list[dict],
+    prev_board_amounts: dict[str, float],
+    *,
+    has_rows: bool,
+) -> None:
+    """就地给 indices 条目补 up_count/down_count/amount/amount_change。
+
+    涨跌家数与成交额按 INDEX_BOARD_GROUPS 板块组聚合当日 boards 统计;
+    amount_change = 当日成交额 - 前一交易日同板块组成交额,
+    前一分区缺失时为 None (不伪造 0 增减)。has_rows=False (当日无个股数据)
+    时整体跳过, 避免挂出误导性的 0 值。
+    """
+    if not has_rows:
+        return
+    board_stats = {b["board"]: b for b in boards}
+    for item in indices:
+        groups = INDEX_BOARD_GROUPS.get(str(item.get("symbol") or ""))
+        if not groups:
+            continue
+        up_n = down_n = 0
+        amount = 0.0
+        prev_amount = 0.0
+        for b in groups:
+            st = board_stats.get(b)
+            if st:
+                up_n += int(st.get("up") or 0)
+                down_n += int(st.get("down") or 0)
+                amount += _finite(st.get("amount")) or 0.0
+            prev_amount += prev_board_amounts.get(b, 0.0)
+        item["up_count"] = up_n
+        item["down_count"] = down_n
+        item["amount"] = amount
+        item["amount_change"] = (amount - prev_amount) if prev_board_amounts else None
 
 
 # ================================================================
@@ -522,6 +604,14 @@ def build_market_overview(
     for b in boards:
         count = b["count"] or 1
         b["up_pct"] = b["up"] / count * 100
+
+    # 指数卡补充: 涨跌家数/成交额按板块组聚合, 成交额增减对比前一交易日
+    _index_market_stats(
+        boards,
+        indices,
+        _prev_day_board_amounts(svc, as_of) if rows else {},
+        has_rows=bool(rows),
+    )
 
     tiers_map: dict[int, int] = {}
     tiers_stocks: dict[int, list] = {}

@@ -48,6 +48,23 @@ export function IndexTicker({ item }: { item: OverviewMarket['indices'][number] 
         {isUp ? <ArrowUpRight className="h-3 w-3" /> : <ArrowDownRight className="h-3 w-3" />}
         {fmtPrice(item.last_price)}
       </div>
+      {item.up_count != null && (
+        <div className="col-span-2 flex items-center justify-between font-mono text-[10px] text-muted">
+          <span>
+            涨 <span className="text-bull">{item.up_count}</span>
+            {' / '}
+            跌 <span className="text-bear">{item.down_count ?? '—'}</span>
+          </span>
+          <span>
+            额 {fmtBigNum(item.amount)}
+            {item.amount_change != null && (
+              <span className={pctClass(item.amount_change)}>
+                {' '}({item.amount_change >= 0 ? '+' : ''}{fmtBigNum(item.amount_change)})
+              </span>
+            )}
+          </span>
+        </div>
+      )}
     </Link>
   )
 }
