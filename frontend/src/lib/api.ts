@@ -1645,10 +1645,23 @@ export interface LimitLadderStock {
   sealed_vol?: number | null
   /** 首次触及涨停/跌停时间 (HH:MM, 分钟K回推; 无分钟数据时为空) */
   first_limit_time?: string | null
+  /** 最后一次触及涨停/跌停时间 (HH:MM, 分钟K回推; 表格模式字段) */
+  last_limit_time?: string | null
   /** 涨停概念/涨停原因标签 (概念分组数据源; 独立于股票自身 ext 概念, 接口未就绪时为空) */
   limit_up_concepts?: string[] | null
   /** 最终状态为涨跌停且当天开高低收四价相同 */
   is_one_word?: boolean
+  /** 表格模式扩展: 当日成交额(元) / 换手率(%) / 流通市值(元) / 量比(5日均量) */
+  amount?: number | null
+  turnover_rate?: number | null
+  float_market_cap?: number | null
+  vol_ratio_5d?: number | null
+  /** 近10个交易日涨/跌停命中天数 (含当日; 仅 include_pool 请求返回) */
+  limit_hit_count?: number | null
+  /** fuyao 涨跌停池原始字段 (seal_money/limit_up_reason/open_times/limit_up_time 等; include_pool 或 sealed 降级时附带) */
+  pool?: Record<string, unknown> | null
+  /** 涨停类型权威值 (ext_limit_up_concept reason: 「T字涨停||放量涨停」等; 概念分组数据源) */
+  limit_type?: string | null
 }
 
 export interface LimitLadderTier {
@@ -1674,6 +1687,8 @@ export interface LimitLadderResult {
   sealed_counts_up?: { real: number; fake: number; pending: number }
   /** 跌停侧 sealed 明细 */
   sealed_counts_down?: { real: number; fake: number; pending: number }
+  /** 概念分组头展示的异动原因: {concept: abnormal_reason} (ext_limit_up_concept) */
+  concept_reasons?: Record<string, string>
 }
 
 // ===== Backtest =====
@@ -4379,11 +4394,12 @@ export const api = {
       body: JSON.stringify({ config }),
     }),
 
-  limitLadder: (asOf?: string, extColumns?: string, direction?: 'up' | 'down') => {
+  limitLadder: (asOf?: string, extColumns?: string, direction?: 'up' | 'down', includePool?: boolean) => {
     const params = new URLSearchParams()
     if (asOf) params.set('as_of', asOf)
     if (extColumns) params.set('ext_columns', extColumns)
     if (direction === 'down') params.set('direction', 'down')
+    if (includePool) params.set('include_pool', 'true')
     const qs = params.toString()
     return request<LimitLadderResult>(
       `/api/screener/limit-ladder${qs ? `?${qs}` : ''}`,

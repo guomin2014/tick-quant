@@ -157,6 +157,9 @@ export const storage = {
   /** 连板梯队 封单显示模式: vol=按成交量(手), amount=按金额(元) */
   limitLadderSealMode:  kv<'vol' | 'amount'>('limit-ladder-seal-mode'),
 
+  /** 连板梯队 展示模式: chart=卡片图, table=明细表格 */
+  limitLadderViewMode:  kv<'chart' | 'table'>('limit-ladder-view-mode'),
+
   /** 策略创建草稿（新建专用） */
   strategyDraft: kv<{ name: string; description: string; direction: string; style?: string; rules: string; code: string; step: number; strategyId: string; source?: 'ai' | 'custom' } | null>('strategy-draft'),
 

@@ -262,6 +262,48 @@ class ScreenerService:
         days.sort(reverse=True)
         return days[:limit]
 
+    def load_limit_hit_counts(
+        self, as_of: date, consec_col: str, symbols: list[str], *, window_days: int = 10
+    ) -> dict[str, int]:
+        """近 window_days 个交易日内 consec_col>0 (当日涨/跌停收盘) 的命中天数。
+
+        consec_col>0 当日即以涨跌停价收盘, 与 signal_limit_up/down 同口径;
+        窄读逐日分区仅取 [symbol, consec_col] 两列 (谓词下推, 不重算指标)。
+        返回 {symbol: 命中天数}; 统计不含 as_of 当日 (当日命中由调用方另计),
+        窗口 = as_of 之前最近 window_days-1 个交易日 + as_of 当日。
+        """
+        if not symbols:
+            return {}
+        enriched_dir = self.repo.store.data_dir / self._enriched_dirname
+        sym_list = list(dict.fromkeys(symbols))
+        counts: dict[str, int] = {}
+        for day in self._prior_partition_dates(as_of, max(window_days - 1, 0)):
+            target_parquet = enriched_dir / f"date={day.isoformat()}" / "part.parquet"
+            if not target_parquet.exists():
+                continue
+            try:
+                lf = pl.scan_parquet(target_parquet, glob=False)
+                cols = lf.collect_schema().names()
+                if "symbol" not in cols or consec_col not in cols:
+                    continue
+                df = (
+                    lf.select(
+                        pl.col("symbol").cast(pl.Utf8),
+                        pl.col(consec_col).cast(pl.UInt32, strict=False),
+                    )
+                    .filter(
+                        pl.col("symbol").is_in(sym_list)
+                        & pl.col(consec_col).fill_null(0).gt(0)
+                    )
+                    .collect()
+                )
+            except Exception as e:  # noqa: BLE001
+                logger.warning("load_limit_hit_counts read failed for %s: %s", day, e)
+                continue
+            for (sym,) in df.select("symbol").iter_rows():
+                counts[sym] = counts.get(sym, 0) + 1
+        return counts
+
     def _compute_enriched_full(self, df_target: pl.DataFrame, target_date: date) -> pl.DataFrame:
         """从 14 列基础数据即时计算完整 enriched (含全部指标和信号)。
 

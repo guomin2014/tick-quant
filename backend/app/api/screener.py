@@ -175,7 +175,7 @@ def _apply_limit_pool_overlay(
 
 
 def _first_limit_times(repo, df: "pl.DataFrame", as_of: date, is_down: bool, status_main: str, status_broken: str) -> "pl.DataFrame":
-    """触及涨跌停价的股票首次时间 (HH:MM), 由当日分钟K回推; 无分钟数据返回空表。"""
+    """触及涨跌停价的股票首次/最后时间 (HH:MM), 由当日分钟K回推; 无分钟数据返回空表。"""
     import polars as pl
 
     price_col = "limit_down_price" if is_down else "limit_up_price"
@@ -201,9 +201,15 @@ def _first_limit_times(repo, df: "pl.DataFrame", as_of: date, is_down: bool, sta
     return (
         joined.filter(touch)
         .group_by("symbol")
-        .agg(pl.col("datetime").min().alias("_first_dt"))
-        .with_columns(pl.col("_first_dt").dt.strftime("%H:%M").alias("first_limit_time"))
-        .select("symbol", "first_limit_time")
+        .agg(
+            pl.col("datetime").min().alias("_first_dt"),
+            pl.col("datetime").max().alias("_last_dt"),
+        )
+        .with_columns(
+            pl.col("_first_dt").dt.strftime("%H:%M").alias("first_limit_time"),
+            pl.col("_last_dt").dt.strftime("%H:%M").alias("last_limit_time"),
+        )
+        .select("symbol", "first_limit_time", "last_limit_time")
     )
 
 
@@ -1330,6 +1336,7 @@ def limit_ladder(
     as_of: Optional[date] = None,
     direction: str = Query("up", description="up=涨停梯队 | down=跌停梯队"),
     ext_columns: Optional[str] = Query(None, description="逗号分隔: config_id.field_name"),
+    include_pool: bool = Query(False, description="表格模式: 始终加载涨跌停池字段(涨停原因/封单额/开板次数等)"),
 ):
     """连板/连跌梯队 — 按连板数分组, 含三状态。
     返回: tiers = [{ boards, count, stocks: [{symbol,name,change_pct,status,...}] }]
@@ -1501,7 +1508,10 @@ def limit_ladder(
     # 首次触及涨跌停时间 (分钟K回推, 失败静默留空)
     first_times = _first_limit_times(repo, df, as_of, is_down, status_main, status_broken)
     if first_times.is_empty():
-        df = df.with_columns(pl.lit(None).alias("first_limit_time"))
+        df = df.with_columns(
+            pl.lit(None).alias("first_limit_time"),
+            pl.lit(None).alias("last_limit_time"),
+        )
     else:
         df = df.join(first_times, on="symbol", how="left")
 
@@ -1567,6 +1577,10 @@ def limit_ladder(
     # 供前端"按概念分组"功能使用 (limit_up_concepts 字段)
     # 注意: 概念分组按天变化, 必须读取 as_of 对应日期的分区, 而非最新分区
     limit_up_concepts_map: dict[str, list[str]] = {}
+    # 概念级异动原因 (同概念各行一致, 取首个非空) — 前端概念分组头展示
+    concept_reasons: dict[str, str] = {}
+    # 涨停类型权威值 (ext reason 字段: 「T字涨停||放量涨停」等), 按 symbol 取首个非空
+    symbol_limit_type: dict[str, str] = {}
     try:
         from app.api.ext_data import _read_ext_dataframe
         from app.services.ext_data import ExtConfigStore
@@ -1579,19 +1593,40 @@ def limit_ladder(
                 limit_up_cfg, repo.store.data_dir, snapshot_date=str(as_of)
             )
             if not ext_df.is_empty() and "symbol" in ext_df.columns and "concept" in ext_df.columns:
-                # 按 symbol 聚合 concept, 去重并保持顺序
-                for row in ext_df.select(["symbol", "concept"]).iter_rows():
-                    symbol, concept = row
-                    if symbol and concept:
-                        concepts = limit_up_concepts_map.setdefault(symbol, [])
-                        concept_str = str(concept).strip()
-                        if concept_str and concept_str not in concepts:
-                            concepts.append(concept_str)
+                extra_cols = [c for c in ("reason", "abnormal_reason") if c in ext_df.columns]
+                for row in ext_df.select(["symbol", "concept", *extra_cols]).iter_rows(named=True):
+                    symbol = str(row.get("symbol") or "").strip()
+                    concept = str(row.get("concept") or "").strip()
+                    if not symbol or not concept:
+                        continue
+                    concepts = limit_up_concepts_map.setdefault(symbol, [])
+                    if concept not in concepts:
+                        concepts.append(concept)
+                    if "reason" in row:
+                        lt = str(row.get("reason") or "").strip()
+                        if lt and symbol not in symbol_limit_type:
+                            symbol_limit_type[symbol] = lt
+                    if "abnormal_reason" in row:
+                        ar = str(row.get("abnormal_reason") or "").strip()
+                        if ar and concept not in concept_reasons:
+                            concept_reasons[concept] = ar
     except Exception:
         pass  # 扩展数据不可用时静默跳过, 不影响梯队主功能
 
+    # 流通市值 = close × float_shares (表格模式列; float_shares 来自 instruments JOIN)
+    if "close" in df.columns and "float_shares" in df.columns and "float_market_cap" not in df.columns:
+        df = df.with_columns(
+            pl.when(pl.col("float_shares") > 0)
+            .then(pl.col("close") * pl.col("float_shares"))
+            .otherwise(None)
+            .alias("float_market_cap")
+        )
+
     # 选择输出列
-    cols = ["symbol", "name", "close", "change_pct", "boards", "status", consec_col, "sealed_status", "sealed_vol", "is_one_word", "first_limit_time"] + ext_col_names
+    cols = ["symbol", "name", "close", "change_pct", "boards", "status", consec_col,
+            "sealed_status", "sealed_vol", "is_one_word",
+            "first_limit_time", "last_limit_time",
+            "amount", "turnover_rate", "float_market_cap", "vol_ratio_5d"] + ext_col_names
     df = df.select([c for c in cols if c in df.columns])
     # 排序: boards 降序, status 按主状态→炸/翘→断/止
     status_order = pl.when(pl.col("status") == status_main).then(0)
@@ -1608,10 +1643,24 @@ def limit_ladder(
         symbol = r.get("symbol")
         if symbol and symbol in limit_up_concepts_map:
             r["limit_up_concepts"] = limit_up_concepts_map[symbol]
+        if symbol and symbol in symbol_limit_type:
+            r["limit_type"] = symbol_limit_type[symbol]
 
-    # ── fuyao 涨跌停池兜底 (depth5 sealed 未就绪时才拉取, 避免热路径远程调用) ──
+    # 涨停/跌停统计 (表格模式): 近10个交易日 consec_col>0 的天数
+    # (不含当日, 当日主状态命中另计 +1); 仅 include_pool 请求计算, 图表模式不付这份窄读开销
+    if include_pool:
+        ladder_symbols = [str(r.get("symbol")) for r in rows if r.get("symbol")]
+        hit_counts = svc.load_limit_hit_counts(as_of, consec_col, ladder_symbols)
+        for r in rows:
+            sym = r.get("symbol")
+            if not sym:
+                continue
+            r["limit_hit_count"] = hit_counts.get(sym, 0) + (1 if r.get("status") == status_main else 0)
+
+    # ── fuyao 涨跌停池兜底 (depth5 sealed 未就绪时才拉取, 避免热路径远程调用;
+    #    表格模式 include_pool=true 时始终加载, 透传涨停原因/封单额/开板次数) ──
     pool_state = None
-    if not sealed_ready:
+    if not sealed_ready or include_pool:
         pool_payload = _load_limit_pool(repo.store.data_dir, as_of)
         if pool_payload is not None:
             pool_state = {
@@ -1646,6 +1695,8 @@ def limit_ladder(
         "sealed_counts_up": sealed_counts_up,
         "sealed_counts_down": sealed_counts_down,
         "limit_pool": pool_state,
+        # 概念分组头展示的异动原因: {concept: abnormal_reason}
+        "concept_reasons": concept_reasons,
     }
 
 

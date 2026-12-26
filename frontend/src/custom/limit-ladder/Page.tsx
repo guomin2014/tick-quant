@@ -10,7 +10,7 @@ import { toNavItems, type NavItem } from '@/lib/listNav'
 import { DimensionMembersDialog, type DimensionKind, type DimensionMembersTarget } from '@/components/DimensionMembersDialog'
 import { QK } from '@/lib/queryKeys'
 import { storage } from '@/lib/storage'
-import { fmtPct, priceColorClass } from '@/lib/format'
+import { fmtPct, fmtPrice, fmtBigNum, priceColorClass } from '@/lib/format'
 import { PageHeader } from '@/components/PageHeader'
 import { EmptyState } from '@/components/EmptyState'
 import { ErrorState } from '@/components/ErrorState'
@@ -448,6 +448,262 @@ const StockCard = React.memo(function StockCard({ stock, extFields, direction, s
     </div>
   )
 })
+
+// ===== 表格模式 =====
+
+type LadderViewMode = 'chart' | 'table'
+
+function poolNum(v: unknown): number | null {
+  const n = typeof v === 'number' ? v : typeof v === 'string' ? Number(v) : NaN
+  return Number.isFinite(n) ? n : null
+}
+
+function poolStr(v: unknown): string | null {
+  return typeof v === 'string' && v.trim() ? v.trim() : null
+}
+
+/** 封单额(元): 池 seal_money 优先, 其次 depth5 sealed_vol(手)×100×现价 */
+function sealAmountOf(s: LimitLadderStock): number | null {
+  const sm = s.pool ? poolNum(s.pool.seal_money) : null
+  if (sm != null && sm > 0) return sm
+  if (s.sealed_vol != null && s.close) return s.sealed_vol * 100 * s.close
+  return null
+}
+
+/** 首次触及涨跌停时间: 本地分钟K回推优先, 池字段兜底 (up=limit_up_time, down=first_limit_time, break=first_seal_time) */
+function firstLimitOf(s: LimitLadderStock): string | null {
+  const p = s.pool
+  return s.first_limit_time
+    ?? (p ? poolStr(p.limit_up_time) ?? poolStr(p.first_limit_time) ?? poolStr(p.first_seal_time) : null)
+}
+
+/** 最后一次触及涨跌停时间: 本地分钟K回推优先, 跌停池 last_limit_time 兜底 */
+function lastLimitOf(s: LimitLadderStock): string | null {
+  return s.last_limit_time ?? (s.pool ? poolStr(s.pool.last_limit_time) : null)
+}
+
+/** 涨跌停类型: 优先 ext_limit_up_concept 的 reason 权威值(「T字涨停||放量涨停」),
+ *  缺失时本地推导: 形态(一字/T字) + 量能(放量/缩量, 量比≥1); 非主状态显示 — */
+function limitTypeOf(s: LimitLadderStock, direction: Direction): string {
+  const main = direction === 'down' ? 'limit_down' : 'limit_up'
+  if ((s.status ?? main) !== main) return '—'
+  const extType = typeof s.limit_type === 'string' ? s.limit_type.trim() : ''
+  if (extType) return extType
+  const word = direction === 'down' ? '跌停' : '涨停'
+  const parts: string[] = []
+  if (s.is_one_word) {
+    parts.push(`一字${word}`)
+  } else {
+    // T字 = 盘中开板后回封; open_times 仅涨停池有 (跌停池无此字段, 自然不显示)
+    const opens = s.pool ? poolNum(s.pool.open_times) : null
+    if (opens != null && opens > 0) parts.push(`T字${word}`)
+  }
+  // 量比(今量/前5日均量) ≥1 放量, 否则缩量; 缺失时不输出量能段
+  const vr = poolNum(s.vol_ratio_5d)
+  if (vr != null) parts.push(`${vr >= 1 ? '放量' : '缩量'}${word}`)
+  return parts.join('｜') || '—'
+}
+
+/** 涨停原因: 池 limit_up_reason 优先, 其次涨停概念标签 */
+function limitReasonOf(s: LimitLadderStock): string {
+  const r = poolStr(s.pool?.limit_up_reason)
+  if (r) return r
+  const tags = s.limit_up_concepts ?? []
+  return tags.length ? tags.join('、') : '—'
+}
+
+/** 分组头合计: 成交额(amount求和) + 封单额(sealAmountOf求和); 全缺失返回 null */
+function groupAmountTotals(stocks: LimitLadderStock[]): { amount: number | null; seal: number | null } | null {
+  let amount = 0
+  let seal = 0
+  let hasAmount = false
+  let hasSeal = false
+  for (const s of stocks) {
+    const a = poolNum(s.amount)
+    if (a != null) { amount += a; hasAmount = true }
+    const sealAmt = sealAmountOf(s)
+    if (sealAmt != null) { seal += sealAmt; hasSeal = true }
+  }
+  if (!hasAmount && !hasSeal) return null
+  return { amount: hasAmount ? amount : null, seal: hasSeal ? seal : null }
+}
+
+function ladderStatusLabel(s: LimitLadderStock, direction: Direction): string {
+  switch (s.status) {
+    case 'limit_up': return '涨停'
+    case 'limit_down': return '跌停'
+    case 'broken': return direction === 'down' ? '翘板' : '炸板'
+    case 'recovery': return '翘板'
+    case 'failed': return direction === 'down' ? '止跌' : '断板'
+    default: return direction === 'down' ? '跌停' : '涨停'
+  }
+}
+
+const TABLE_TH = 'px-2 py-1.5 text-left text-[10px] font-medium text-muted whitespace-nowrap border-b border-border/60'
+const TABLE_TD = 'px-2 py-1.5 whitespace-nowrap border-b border-border/30 align-middle'
+
+const StockTableRow = React.memo(function StockTableRow({ stock, direction, sealMode, monitored, monitorRule, onMonitorChange, hasDepth, onClick, active }: {
+  stock: LimitLadderStock
+  direction: Direction
+  sealMode: 'vol' | 'amount'
+  monitored: boolean
+  monitorRule?: MonitorRule
+  onMonitorChange: () => void
+  hasDepth: boolean
+  onClick: (symbol: string, name?: string) => void
+  active?: boolean
+}) {
+  const [showMonitorMenu, setShowMonitorMenu] = useState(false)
+  const [menuAnchor, setMenuAnchor] = useState<DOMRect | null>(null)
+  const isDown = direction === 'down'
+  const code = stock.symbol.replace(/\.BJ$/, '').replace(/\.SZ$/, '').replace(/\.SH$/, '')
+  const name = stock.name?.trim() || undefined
+  const sealAmount = sealAmountOf(stock)
+  const floatCap = poolNum(stock.float_market_cap)
+  const sealRatio = sealAmount != null && floatCap != null && floatCap > 0
+    ? sealAmount / floatCap * 100
+    : null
+  const consecNum = isDown ? stock.consecutive_limit_downs : stock.consecutive_limit_ups
+  const boardNum = stock.boards ?? consecNum ?? 0
+  const turnover = poolNum(stock.turnover_rate)
+  const statusLabel = ladderStatusLabel(stock, direction)
+  const statusCls = stock.status === 'limit_up' || stock.status === 'limit_down'
+    ? (isDown ? 'text-bear' : 'text-bull')
+    : stock.status === 'failed'
+      ? 'text-muted'
+      : 'text-purple-400'
+
+  return (
+    <tr
+      onClick={() => onClick(stock.symbol, name)}
+      className={`group/tr cursor-pointer transition-colors hover:bg-surface/70 ${active ? 'bg-accent/8' : ''} ${monitored ? 'bg-amber-400/[0.04]' : ''}`}
+    >
+      <td className={`${TABLE_TD} relative`}>
+        <button
+          onClick={e => {
+            e.stopPropagation()
+            setMenuAnchor(e.currentTarget.getBoundingClientRect())
+            setShowMonitorMenu(v => !v)
+          }}
+          title={monitored ? '封单监控已开启' : '开启封单监控'}
+          className={`p-0.5 rounded transition-opacity cursor-pointer ${
+            monitored ? 'opacity-100 text-amber-400' : 'opacity-0 group-hover/tr:opacity-70 text-muted hover:!opacity-100'
+          }`}
+        >
+          {monitored ? <Bell className="h-3 w-3" /> : <BellOff className="h-3 w-3" />}
+        </button>
+        {showMonitorMenu && menuAnchor && (
+          <MonitorMenu
+            stock={stock}
+            direction={direction}
+            sealMode={sealMode}
+            monitorRule={monitorRule}
+            anchorRect={menuAnchor}
+            hasDepth={hasDepth}
+            onClose={() => setShowMonitorMenu(false)}
+            onChanged={onMonitorChange}
+          />
+        )}
+      </td>
+      <td className={`${TABLE_TD} ${statusCls}`}>{statusLabel}</td>
+      <td className={`${TABLE_TD} font-mono text-secondary`}>{code}</td>
+      <td className={`${TABLE_TD} max-w-[7rem] truncate`} title={name}>{name || '名称待同步'}</td>
+      <td className={`${TABLE_TD} font-mono text-right text-foreground`}>
+        {fmtPrice(stock.close)}
+      </td>
+      <td className={`${TABLE_TD} font-mono text-right ${priceColorClass(stock.change_pct)}`}>
+        {fmtPct(stock.change_pct)}
+      </td>
+      <td className={`${TABLE_TD} font-mono text-right text-secondary`}>{fmtBigNum(stock.float_market_cap)}</td>
+      <td className={`${TABLE_TD} font-mono text-right text-secondary`}>{fmtBigNum(stock.amount)}</td>
+      <td className={`${TABLE_TD} font-mono text-right ${sealAmount != null ? 'text-accent/80' : 'text-muted/50'}`}>
+        {sealAmount != null ? fmtBigNum(sealAmount) : '—'}
+      </td>
+      <td className={`${TABLE_TD} font-mono text-right text-secondary`}>
+        {sealRatio != null ? `${sealRatio.toFixed(2)}%` : '—'}
+      </td>
+      <td className={`${TABLE_TD} font-mono text-right text-secondary`}>
+        {turnover != null ? `${turnover.toFixed(2)}%` : '—'}
+      </td>
+      <td className={`${TABLE_TD} font-mono text-secondary`}>{firstLimitOf(stock) ?? '—'}</td>
+      <td className={`${TABLE_TD} font-mono text-secondary`}>{lastLimitOf(stock) ?? '—'}</td>
+      <td className={`${TABLE_TD} font-mono text-right`}>
+        {boardNum > 0 ? <span className={isDown ? 'text-bear' : 'text-bull'}>{tierLabel(boardNum, direction)}</span> : '—'}
+      </td>
+      <td className={`${TABLE_TD} font-mono text-right text-secondary`} title="近10个交易日涨跌停命中天数(含当日)">
+        {stock.limit_hit_count != null ? `${stock.limit_hit_count}次` : '—'}
+      </td>
+      <td className={`${TABLE_TD} truncate`} title={limitTypeOf(stock, direction)}>{limitTypeOf(stock, direction)}</td>
+      <td className={`${TABLE_TD} max-w-[10rem] truncate text-secondary`} title={limitReasonOf(stock)}>
+        {limitReasonOf(stock)}
+      </td>
+    </tr>
+  )
+})
+
+// 列宽定义 (px): 所有分组表格共用, table-fixed 下逐列对齐; 末列「原因」自动占剩余宽度
+const TABLE_COL_WIDTHS = [28, 46, 66, 104, 62, 62, 92, 92, 92, 60, 60, 60, 60, 54, 54, 150] as const
+
+function StockTable({ stocks, direction, sealMode, monitoredSymbols, ladderRules, onMonitorChange, hasDepth, onStockClick, activeSymbol, limitWord }: {
+  stocks: LimitLadderStock[]
+  direction: Direction
+  sealMode: 'vol' | 'amount'
+  monitoredSymbols: Set<string>
+  ladderRules: Map<string, MonitorRule>
+  onMonitorChange: () => void
+  hasDepth: boolean
+  onStockClick: (symbol: string, name?: string) => void
+  activeSymbol?: string | null
+  limitWord: string
+}) {
+  return (
+    <div className="overflow-x-auto px-3 pb-3">
+      <table className="w-full min-w-[1380px] table-fixed border-collapse text-[11px]">
+        <colgroup>
+          {TABLE_COL_WIDTHS.map((w, i) => <col key={i} style={{ width: w }} />)}
+          <col />
+        </colgroup>
+        <thead>
+          <tr>
+            <th className={TABLE_TH} />
+            <th className={TABLE_TH}>状态</th>
+            <th className={TABLE_TH}>代码</th>
+            <th className={TABLE_TH}>名称</th>
+            <th className={`${TABLE_TH} text-right`}>现价</th>
+            <th className={`${TABLE_TH} text-right`}>涨跌幅</th>
+            <th className={`${TABLE_TH} text-right`}>流通市值</th>
+            <th className={`${TABLE_TH} text-right`}>成交额</th>
+            <th className={`${TABLE_TH} text-right`}>封单额</th>
+            <th className={`${TABLE_TH} text-right`}>封成比</th>
+            <th className={`${TABLE_TH} text-right`}>换手率</th>
+            <th className={TABLE_TH}>{`首次${limitWord}`}</th>
+            <th className={TABLE_TH}>{`最终${limitWord}`}</th>
+            <th className={`${TABLE_TH} text-right`}>连板数</th>
+            <th className={`${TABLE_TH} text-right`}>{`${limitWord}统计`}</th>
+            <th className={TABLE_TH}>{`${limitWord}类型`}</th>
+            <th className={TABLE_TH}>{`${limitWord}原因`}</th>
+          </tr>
+        </thead>
+        <tbody>
+          {stocks.map(s => (
+            <StockTableRow
+              key={`${s.symbol}-${s.status}`}
+              stock={s}
+              direction={direction}
+              sealMode={sealMode}
+              monitored={monitoredSymbols.has(s.symbol)}
+              monitorRule={ladderRules.get(s.symbol)}
+              onMonitorChange={onMonitorChange}
+              hasDepth={hasDepth}
+              onClick={onStockClick}
+              active={activeSymbol === s.symbol}
+            />
+          ))}
+        </tbody>
+      </table>
+    </div>
+  )
+}
 
 // ===== 封单监控菜单 =====
 
@@ -1051,7 +1307,7 @@ function sortLadderStocksByGroup(stocks: LimitLadderStock[]): LimitLadderStock[]
   })
 }
 
-function TierGroup({ tier, defaultOpen, extFields, filterKeys, bf, onStockClick, selectedTag, onSelectTag, onDimensionClick, direction, sealMode, monitoredSymbols, ladderRules, onMonitorChange, hasDepth, activeSymbol }: {
+function TierGroup({ tier, defaultOpen, extFields, filterKeys, bf, onStockClick, selectedTag, onSelectTag, onDimensionClick, direction, sealMode, viewMode, monitoredSymbols, ladderRules, onMonitorChange, hasDepth, activeSymbol }: {
   tier: LimitLadderTier
   defaultOpen: boolean
   extFields: ExtFieldConfig
@@ -1063,6 +1319,7 @@ function TierGroup({ tier, defaultOpen, extFields, filterKeys, bf, onStockClick,
   onDimensionClick: (kind: DimensionKind, value: string, sourceField?: string) => void
   direction: Direction
   sealMode: 'vol' | 'amount'
+  viewMode: LadderViewMode
   monitoredSymbols: Set<string>
   ladderRules: Map<string, MonitorRule>
   onMonitorChange: () => void
@@ -1083,6 +1340,7 @@ function TierGroup({ tier, defaultOpen, extFields, filterKeys, bf, onStockClick,
   const luCount = tier.stocks.filter(s => s.status === mainStatus || !s.status).length
   const brCount = cfg.brokenCount ? tier.stocks.filter(s => s.status === brokenStatus).length : 0
   const faCount = cfg.failedCount ? tier.stocks.filter(s => s.status === 'failed').length : 0
+  const totals = groupAmountTotals(tier.stocks)
 
   // 分组概念/行业统计
   const groupConceptStats = useMemo(() => {
@@ -1131,6 +1389,13 @@ function TierGroup({ tier, defaultOpen, extFields, filterKeys, bf, onStockClick,
             {showFailed && faCount > 0 && <span className="text-muted/80">{faCount}{failedBadge}</span>}
           </span>
         ) : null}
+        {totals && (
+          <span className="text-[11px] text-muted/70 tabular-nums">
+            {totals.amount != null && `成交 ${fmtBigNum(totals.amount)}`}
+            {totals.amount != null && totals.seal != null && ' · '}
+            {totals.seal != null && `封单 ${fmtBigNum(totals.seal)}`}
+          </span>
+        )}
         <ChevronDown
           className={`h-3.5 w-3.5 ml-auto text-muted transition-transform ${open ? 'rotate-180' : ''}`}
         />
@@ -1211,6 +1476,20 @@ function TierGroup({ tier, defaultOpen, extFields, filterKeys, bf, onStockClick,
                 )}
               </div>
             )}
+            {viewMode === 'table' ? (
+              <StockTable
+                stocks={tier.stocks}
+                direction={direction}
+                sealMode={sealMode}
+                monitoredSymbols={monitoredSymbols}
+                ladderRules={ladderRules}
+                onMonitorChange={onMonitorChange}
+                hasDepth={hasDepth}
+                onStockClick={onStockClick}
+                activeSymbol={activeSymbol}
+                limitWord={direction === 'down' ? '跌停' : '涨停'}
+              />
+            ) : (
             <div className="grid grid-cols-[repeat(auto-fill,minmax(140px,1fr))] gap-3 px-3 pb-3">
               {tier.stocks.map(s => (
                 <StockCard
@@ -1230,6 +1509,7 @@ function TierGroup({ tier, defaultOpen, extFields, filterKeys, bf, onStockClick,
                 />
               ))}
             </div>
+            )}
           </motion.div>
         )}
       </AnimatePresence>
@@ -1239,14 +1519,17 @@ function TierGroup({ tier, defaultOpen, extFields, filterKeys, bf, onStockClick,
 
 // ===== 概念/行业分组 =====
 
-function DimensionGroup({ tag, stocks, kind, defaultOpen, extFields, direction, sealMode, monitoredSymbols, ladderRules, onMonitorChange, hasDepth, onStockClick, onDimensionClick, activeSymbol }: {
+function DimensionGroup({ tag, reason, stocks, kind, defaultOpen, extFields, direction, sealMode, viewMode, monitoredSymbols, ladderRules, onMonitorChange, hasDepth, onStockClick, onDimensionClick, activeSymbol }: {
   tag: string
+  /** 概念级异动原因 (ext_limit_up_concept abnormal_reason), 仅概念分组有值 */
+  reason?: string | null
   stocks: LimitLadderStock[]
   kind: 'concept' | 'industry'
   defaultOpen: boolean
   extFields: ExtFieldConfig
   direction: Direction
   sealMode: 'vol' | 'amount'
+  viewMode: LadderViewMode
   monitoredSymbols: Set<string>
   ladderRules: Map<string, MonitorRule>
   onMonitorChange: () => void
@@ -1257,6 +1540,7 @@ function DimensionGroup({ tag, stocks, kind, defaultOpen, extFields, direction, 
 }) {
   const [open, setOpen] = useState(defaultOpen)
   const maxBoards = stocks.reduce((m, s) => Math.max(m, s.boards ?? 0), 0)
+  const totals = groupAmountTotals(stocks)
   const labelCls = kind === 'concept' ? 'text-yellow-500' : 'text-blue-400'
   return (
     <motion.div
@@ -1272,6 +1556,18 @@ function DimensionGroup({ tag, stocks, kind, defaultOpen, extFields, direction, 
         <span className="text-xs text-muted tabular-nums">
           {stocks.length}只{maxBoards > 0 ? ` · 最高${tierLabel(maxBoards, direction)}` : ''}
         </span>
+        {totals && (
+          <span className="text-[11px] text-muted/70 tabular-nums">
+            {totals.amount != null && `成交 ${fmtBigNum(totals.amount)}`}
+            {totals.amount != null && totals.seal != null && ' · '}
+            {totals.seal != null && `封单 ${fmtBigNum(totals.seal)}`}
+          </span>
+        )}
+        {reason && (
+          <span className="text-[11px] text-muted/80 truncate min-w-0 max-w-[40%]" title={reason}>
+            {reason}
+          </span>
+        )}
         <ChevronDown className={`h-3.5 w-3.5 ml-auto text-muted transition-transform ${open ? 'rotate-180' : ''}`} />
       </button>
       <AnimatePresence>
@@ -1283,6 +1579,20 @@ function DimensionGroup({ tag, stocks, kind, defaultOpen, extFields, direction, 
             transition={{ duration: 0.15 }}
             className="overflow-hidden"
           >
+            {viewMode === 'table' ? (
+              <StockTable
+                stocks={stocks}
+                direction={direction}
+                sealMode={sealMode}
+                monitoredSymbols={monitoredSymbols}
+                ladderRules={ladderRules}
+                onMonitorChange={onMonitorChange}
+                hasDepth={hasDepth}
+                onStockClick={onStockClick}
+                activeSymbol={activeSymbol}
+                limitWord={direction === 'down' ? '跌停' : '涨停'}
+              />
+            ) : (
             <div className="grid grid-cols-[repeat(auto-fill,minmax(140px,1fr))] gap-3 px-3 pb-3">
               {stocks.map(s => (
                 <StockCard
@@ -1301,6 +1611,7 @@ function DimensionGroup({ tag, stocks, kind, defaultOpen, extFields, direction, 
                 />
               ))}
             </div>
+            )}
           </motion.div>
         )}
       </AnimatePresence>
@@ -1613,6 +1924,7 @@ function LimitLadderView({ search }: { search: string }) {
   const [asOf, setAsOf] = useState(/^\d{4}-\d{2}-\d{2}$/.test(requestedDate) ? requestedDate : '')
   const [direction, setDirection] = useState<Direction>(() => entryDirection ?? storage.limitLadderDirection.get('up'))
   const [sealMode, setSealMode] = useState<'vol' | 'amount'>(() => storage.limitLadderSealMode.get('vol'))
+  const [viewMode, setViewMode] = useState<LadderViewMode>(() => storage.limitLadderViewMode.get('chart'))
   const [filterKeys, setFilterKeys] = useState<Set<FilterKey>>(() => entryDirection ? defaultFilterKeys(entryDirection) : loadFilterKeys())
   const [extFields, setExtFields] = useState<ExtFieldConfig>(loadExtFields)
   const [showExtConfig, setShowExtConfig] = useState(false)
@@ -1694,13 +2006,13 @@ function LimitLadderView({ search }: { search: string }) {
     // key 必须拍平 (spread 展开): key[0] 为字符串 'limit-ladder' 才能被 SSE 前缀失效
     // 命中实现实时刷新, depth_updated 事件 (invalidate ['limit-ladder']) 也才能匹配本查询。
     // 嵌套数组 key 会导致前者靠 String() 侥幸命中、后者永远失配。
-    queryKey: [...QK.limitLadder(asOf || undefined), extColumnsParam, direction],
-    queryFn: () => api.limitLadder(asOf || undefined, extColumnsParam, direction),
+    queryKey: [...QK.limitLadder(asOf || undefined), extColumnsParam, direction, viewMode],
+    queryFn: () => api.limitLadder(asOf || undefined, extColumnsParam, direction, viewMode === 'table'),
     staleTime: 5 * 60_000,
-    // 改扩展列重取期间沿用上一份「同日期同方向」数据不闪空; 涨跌切换不透传反向梯队
+    // 改扩展列/展示模式重取期间沿用上一份「同日期同方向同模式」数据不闪空; 涨跌切换不透传反向梯队
     placeholderData: (prev: any, prevQuery: any) => {
       const prevKey = prevQuery?.queryKey as readonly unknown[] | undefined
-      return prevKey?.[1] === (asOf || undefined) && prevKey?.[3] === direction ? prev : undefined
+      return prevKey?.[1] === (asOf || undefined) && prevKey?.[3] === direction && prevKey?.[4] === viewMode ? prev : undefined
     },
   })
   const handleOpenDimension = useCallback((kind: DimensionKind, value: string, sourceField?: string) => {
@@ -1863,6 +2175,28 @@ function LimitLadderView({ search }: { search: string }) {
         }
         right={
           <div className="flex items-center gap-1">
+            {/* 展示模式: 卡片图/明细表格 — 胶囊式; 表格模式后端附带涨跌停池字段 */}
+            <div className="flex items-center rounded-full bg-elevated/60 p-0.5">
+              {(['chart', 'table'] as const).map(m => (
+                <button
+                  key={m}
+                  onClick={() => {
+                    setViewMode(m)
+                    storage.limitLadderViewMode.set(m)
+                  }}
+                  className={`flex items-center px-2 py-1 rounded-full text-xs transition-all ${
+                    viewMode === m
+                      ? 'bg-accent/15 text-accent font-medium'
+                      : 'text-muted hover:text-secondary'
+                  }`}
+                >
+                  {m === 'chart' ? '图表' : '表格'}
+                </button>
+              ))}
+            </div>
+
+            <div className="w-px h-4 bg-border mx-1" />
+
             {/* 封单模式: 成交量/金额(仅 sealed 就绪时显示) — 胶囊式 */}
             {data?.sealed_ready && (
               <>
@@ -2014,6 +2348,7 @@ function LimitLadderView({ search }: { search: string }) {
               onDimensionClick={handleOpenDimension}
               direction={direction}
               sealMode={sealMode}
+              viewMode={viewMode}
               monitoredSymbols={monitoredSymbols}
               ladderRules={ladderRules}
               onMonitorChange={refetchMonitorRules}
@@ -2028,12 +2363,14 @@ function LimitLadderView({ search }: { search: string }) {
             <DimensionGroup
               key={g.tag}
               tag={g.tag}
+              reason={groupBy === 'concept' ? data?.concept_reasons?.[g.tag] : undefined}
               stocks={g.stocks}
               kind={groupBy}
               defaultOpen={i < 5 || g.stocks.length <= 8}
               extFields={resolvedExtFields}
               direction={direction}
               sealMode={sealMode}
+              viewMode={viewMode}
               monitoredSymbols={monitoredSymbols}
               ladderRules={ladderRules}
               onMonitorChange={refetchMonitorRules}
