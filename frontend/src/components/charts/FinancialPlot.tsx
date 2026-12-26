@@ -12,7 +12,7 @@ import { ChartTimeAxis } from './ChartTimeAxis'
 import type { PlotDrawing } from '@/lib/custom-chart-indicators'
 
 const PRICE_MARGINS = { daily: { top: 0.08, bottom: 0.06 }, intraday: { top: 0, bottom: 0 } }
-const markersForView = (markers: SeriesMarker<Time>[] = [], compact: boolean) => compact
+const markersForView = (markers: SeriesMarker<Time>[] = [], compact: boolean, keepText = false) => compact && !keepText
   ? markers.map(marker => marker.shape === 'arrowUp' || marker.shape === 'arrowDown' ? marker
     : { ...marker, text: '', shape: 'circle' as const, size: marker.size === 0 ? 0.5 : Math.min(marker.size ?? 0.65, 0.65) })
   : markers
@@ -31,6 +31,8 @@ interface Props {
   minimumInitialBars?: number
   intraday?: boolean
   markers?: SeriesMarker<Time>[]
+  /** 缩略(可见>60根)时仍保留标记文字；日K「异动=文字」模式开启，避免只剩圆点 */
+  keepMarkerTextInCompact?: boolean
   annotations?: AnnotationData
   volumeLabels?: AnnotationData['labels']
   paneLabels?: (AnnotationData['labels'] | undefined)[]
@@ -186,7 +188,7 @@ export function FinancialPlot(props: Props) {
       compactRef.current = compact
       annotationRef.current.setCompact(compact)
       paneAnnotations.current.forEach(item => item.annotation.setCompact(compact))
-      markerRef.current?.setMarkers(markersForView(propsRef.current.markers, compact))
+      markerRef.current?.setMarkers(markersForView(propsRef.current.markers, compact, propsRef.current.keepMarkerTextInCompact))
     }
     const resize = () => {
       if (!propsRef.current.intraday) return
@@ -421,7 +423,7 @@ export function FinancialPlot(props: Props) {
     leftAnnotation.current.update({ dates: [], axisTicks: props.series.find(s => s.priceScaleId === 'left')?.axisTicks, textColor: ct.text })
     paneAnnotations.current.forEach((item, pane) => item.annotation.update({ dates: [],
       labels: props.paneLabels?.[pane] ?? (item.volume ? props.volumeLabels : undefined), drawings: props.paneDrawings?.[pane], title: props.paneTitles?.[pane], readouts: props.paneReadouts?.[pane], textColor: ct.text }))
-    markerRef.current?.setMarkers(markersForView(props.markers, compactRef.current))
+    markerRef.current?.setMarkers(markersForView(props.markers, compactRef.current, props.keepMarkerTextInCompact))
   }, [props.annotations, props.markers, props.volumeLabels, props.paneLabels, props.paneDrawings, props.paneTitles, props.paneReadouts, props.linkedPrice, props.series, props.pricePrecision, ct])
 
   return <div ref={host} role="group" aria-label={props.intraday ? '分时价格与成交量图' : '日 K 与技术指标图'} data-chart-engine="lightweight" className="w-full min-w-0" style={{ height: props.height, marginBottom: props.reservedBottomSpace || undefined }} />

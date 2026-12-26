@@ -266,7 +266,7 @@ export function LightweightDaily({ data, assetType, symbol = '', height = 480, a
       </div>
     </div>}
     <FinancialPlot scope={scope} series={model} height={plotHeight} reservedBottomSpace={reservedBottomSpace} paneHeights={paneHeights} pricePrecision={precision} lockPaneHeights={alignedLayout} mainTimeAxis={mainTimeAxis}
-      markers={chartMarkers} annotations={annotations} volumeLabels={volumeLabels} paneLabels={paneLabels} paneTitles={paneTitles} paneReadouts={paneReadouts} paneDrawings={paneDrawings}
+      markers={chartMarkers} keepMarkerTextInCompact={markerStyle === 'label'} annotations={annotations} volumeLabels={volumeLabels} paneLabels={paneLabels} paneTitles={paneTitles} paneReadouts={paneReadouts} paneDrawings={paneDrawings}
       linkedPrice={linkedPrice} visibleBars={visibleBars} minimumInitialBars={minimumInitialBars} currentPrice={rows.at(-1)?.close}
       focusTime={focusedBar ? chartBarTime(focusedBar, timeMode) : undefined}
       onHover={time => {
