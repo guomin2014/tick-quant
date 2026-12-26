@@ -5,6 +5,7 @@ import { api, type MinuteKlineRow } from '@/lib/api'
 import { chartSourceKey } from '@/lib/chartIndicatorQuery'
 import { QK } from '@/lib/queryKeys'
 import { cnToday, klineMinuteQueryOptions, minuteRefetchInterval } from '@/lib/kline'
+import { useCapabilityMatrix } from '@/lib/useSharedQueries'
 import type { DailySummary } from '@/lib/intraday-chart'
 import type { ChartPriceLine, ChartRenderer } from '@/lib/chart-types'
 
@@ -54,13 +55,16 @@ export function StockIntradayChart({
 }: Props) {
   const qc = useQueryClient()
   const [minuteDismissed, setMinuteDismissed] = useState(false)
+  // 读路径不设门控 (本地有数据即可展示); minuteUsable 只决定能否实时拉取/补齐
+  const { data: matrix } = useCapabilityMatrix()
+  const minuteUsable = matrix?.capabilities?.find(c => c.id === 'minute')?.usable ?? true
   const historical = !!date && date < cnToday()
   const reviewingHistory = strategyReview && historical
 
   const minute = useQuery({
     // 轮询上下文 (个股详情) 传 live: 当日盘中后端直接实时拉取最新K,
     // 避免读到分钟增量落盘的上一轮本地分区; 历史日期后端自行忽略 live。
-    ...klineMinuteQueryOptions(symbol, date ?? undefined, !historical && refetchIntervalMs != null),
+    ...klineMinuteQueryOptions(symbol, date ?? undefined, minuteUsable && !historical && refetchIntervalMs != null),
     enabled: !!symbol && !!date,
     refetchInterval: historical ? false : minuteRefetchInterval(refetchIntervalMs),
   })
@@ -96,14 +100,27 @@ export function StockIntradayChart({
   const partialNotice = minute.data?.source === 'local_partial' ? (
     <div className={`${customChart ? '' : 'mb-1'} flex flex-wrap items-center gap-2 self-start rounded border border-warning/30 bg-warning/5 px-2 py-1 text-[10px] text-warning`}>
       <span>该日分钟数据不完整：{minute.data.covered_bars ?? minute.data.actual ?? minuteRows.length}/{minute.data.expected ?? 240} 根</span>
-      {reviewingHistory ? <span>可在数据页补齐该交易日</span> : <button type="button" onClick={() => fetchMinute.mutate()} disabled={fetchMinute.isPending}
-        className="ml-auto shrink-0 rounded border border-warning/40 px-1.5 py-0.5 hover:bg-warning/10 disabled:opacity-50">
-        {fetchMinute.isPending ? '补齐中…' : '尝试补齐'}
-      </button>}
+      {reviewingHistory ? (
+        minuteUsable ? (
+          <button type="button" onClick={() => fetchMinuteDay.mutate()} disabled={fetchMinuteDay.isPending}
+            className="ml-auto shrink-0 rounded border border-warning/40 px-1.5 py-0.5 hover:bg-warning/10 disabled:opacity-50">
+            {fetchMinuteDay.isPending ? '补齐中…' : '尝试补齐'}
+          </button>
+        ) : (
+          <span>可在数据页补齐该交易日</span>
+        )
+      ) : minuteUsable && (
+        <button type="button" onClick={() => fetchMinute.mutate()} disabled={fetchMinute.isPending}
+          className="ml-auto shrink-0 rounded border border-warning/40 px-1.5 py-0.5 hover:bg-warning/10 disabled:opacity-50">
+          {fetchMinute.isPending ? '补齐中…' : '尝试补齐'}
+        </button>
+      )}
+      {fetchMinuteDay.isError && <span className="text-danger">补齐失败</span>}
     </div>
   ) : undefined
   useEffect(() => {
     setMinuteDismissed(false)
+    fetchMinuteDay.reset()
     onPriceHover?.(null)
   }, [date, onPriceHover])
 
@@ -118,7 +135,11 @@ export function StockIntradayChart({
       {minute.isLoading && <div className="text-xs text-muted py-2">分时加载中…</div>}
       {!minute.isLoading && minuteRows.length === 0 && (
         <>
-          {reviewingHistory ? (
+          {!minuteUsable ? (
+            <div className="flex h-full items-center justify-center px-3 text-center text-xs text-muted">
+              分钟数据源暂不可用{minute.data?.source === 'none' ? '，本地暂无该日分钟数据' : ''}，请前往「设置 → 数据源」配置
+            </div>
+          ) : reviewingHistory ? (
             <div className="flex h-full flex-col items-center justify-center gap-2 text-xs text-secondary">
               <span>{date} {minute.isError ? '分时加载失败' : '暂无分时数据'}</span>
               <div className="flex items-center gap-2">
