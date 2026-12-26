@@ -630,8 +630,10 @@ const StockTableRow = React.memo(function StockTableRow({ stock, direction, seal
       <td className={`${TABLE_TD} font-mono text-right`}>
         {boardNum > 0 ? <span className={isDown ? 'text-bear' : 'text-bull'}>{tierLabel(boardNum, direction)}</span> : '—'}
       </td>
-      <td className={`${TABLE_TD} font-mono text-right text-secondary`} title="近10个交易日涨跌停命中天数(含当日)">
-        {stock.limit_hit_count != null ? `${stock.limit_hit_count}次` : '—'}
+      <td className={`${TABLE_TD} font-mono text-right text-secondary`} title="首末涨跌停命中日间的交易日数与命中次数(近10日窗口,中间可断板)">
+        {stock.limit_hit_count != null
+          ? `${stock.limit_hit_count}天${stock.limit_hit_boards ?? 0}板`
+          : '—'}
       </td>
       <td className={`${TABLE_TD} truncate`} title={limitTypeOf(stock, direction)}>{limitTypeOf(stock, direction)}</td>
       <td className={`${TABLE_TD} max-w-[10rem] truncate text-secondary`} title={limitReasonOf(stock)}>
@@ -642,7 +644,7 @@ const StockTableRow = React.memo(function StockTableRow({ stock, direction, seal
 })
 
 // 列宽定义 (px): 所有分组表格共用, table-fixed 下逐列对齐; 末列「原因」自动占剩余宽度
-const TABLE_COL_WIDTHS = [28, 46, 66, 104, 62, 62, 92, 92, 92, 60, 60, 60, 60, 54, 54, 150] as const
+const TABLE_COL_WIDTHS = [28, 46, 66, 104, 62, 62, 92, 92, 92, 60, 60, 60, 60, 54, 64, 150] as const
 
 function StockTable({ stocks, direction, sealMode, monitoredSymbols, ladderRules, onMonitorChange, hasDepth, onStockClick, activeSymbol, limitWord }: {
   stocks: LimitLadderStock[]

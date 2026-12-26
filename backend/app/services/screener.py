@@ -262,22 +262,32 @@ class ScreenerService:
         days.sort(reverse=True)
         return days[:limit]
 
-    def load_limit_hit_counts(
-        self, as_of: date, consec_col: str, symbols: list[str], *, window_days: int = 10
-    ) -> dict[str, int]:
-        """近 window_days 个交易日内 consec_col>0 (当日涨/跌停收盘) 的命中天数。
+    def load_limit_hit_stats(
+        self,
+        as_of: date,
+        consec_col: str,
+        symbols: list[str],
+        today_hits: set[str] | None = None,
+        *,
+        window_days: int = 10,
+    ) -> dict[str, dict[str, int]]:
+        """近 window_days 个交易日内 consec_col>0 (当日涨/跌停收盘) 的命中区间统计。
 
         consec_col>0 当日即以涨跌停价收盘, 与 signal_limit_up/down 同口径;
         窄读逐日分区仅取 [symbol, consec_col] 两列 (谓词下推, 不重算指标)。
-        返回 {symbol: 命中天数}; 统计不含 as_of 当日 (当日命中由调用方另计),
+        today_hits: as_of 当日主状态命中的 symbol 集合 (当日分区可能尚未落盘, 由调用方传入)。
+
+        返回 {symbol: {"days": 首末命中日间的交易日数, "boards": 命中次数}}:
+        统计区间首日必为命中日、末日必为命中日 (含当日若命中), 中间允许断板。
         窗口 = as_of 之前最近 window_days-1 个交易日 + as_of 当日。
         """
         if not symbols:
             return {}
         enriched_dir = self.repo.store.data_dir / self._enriched_dirname
         sym_list = list(dict.fromkeys(symbols))
-        counts: dict[str, int] = {}
-        for day in self._prior_partition_dates(as_of, max(window_days - 1, 0)):
+        prior_days = self._prior_partition_dates(as_of, max(window_days - 1, 0))
+        hit_dates: dict[str, set[date]] = {}
+        for day in prior_days:
             target_parquet = enriched_dir / f"date={day.isoformat()}" / "part.parquet"
             if not target_parquet.exists():
                 continue
@@ -295,14 +305,29 @@ class ScreenerService:
                         pl.col("symbol").is_in(sym_list)
                         & pl.col(consec_col).fill_null(0).gt(0)
                     )
+                    .select("symbol")
+                    .unique()
                     .collect()
                 )
             except Exception as e:  # noqa: BLE001
-                logger.warning("load_limit_hit_counts read failed for %s: %s", day, e)
+                logger.warning("load_limit_hit_stats read failed for %s: %s", day, e)
                 continue
-            for (sym,) in df.select("symbol").iter_rows():
-                counts[sym] = counts.get(sym, 0) + 1
-        return counts
+            for (sym,) in df.iter_rows():
+                hit_dates.setdefault(sym, set()).add(day)
+        calendar = sorted(prior_days + [as_of])
+        stats: dict[str, dict[str, int]] = {}
+        for sym in sym_list:
+            dates = set(hit_dates.get(sym, set()))
+            if today_hits and sym in today_hits:
+                dates.add(as_of)
+            if not dates:
+                continue
+            first, last = min(dates), max(dates)
+            stats[sym] = {
+                "days": sum(1 for d in calendar if first <= d <= last),
+                "boards": len(dates),
+            }
+        return stats
 
     def _compute_enriched_full(self, df_target: pl.DataFrame, target_date: date) -> pl.DataFrame:
         """从 14 列基础数据即时计算完整 enriched (含全部指标和信号)。

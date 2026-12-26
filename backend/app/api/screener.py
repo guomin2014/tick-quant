@@ -1646,16 +1646,21 @@ def limit_ladder(
         if symbol and symbol in symbol_limit_type:
             r["limit_type"] = symbol_limit_type[symbol]
 
-    # 涨停/跌停统计 (表格模式): 近10个交易日 consec_col>0 的天数
-    # (不含当日, 当日主状态命中另计 +1); 仅 include_pool 请求计算, 图表模式不付这份窄读开销
+    # 涨停/跌停统计 (表格模式): 首末命中日间交易日数 + 命中次数 (X天Y板)
+    # 仅 include_pool 请求计算, 图表模式不付这份窄读开销
     if include_pool:
         ladder_symbols = [str(r.get("symbol")) for r in rows if r.get("symbol")]
-        hit_counts = svc.load_limit_hit_counts(as_of, consec_col, ladder_symbols)
+        today_hits = {
+            str(r.get("symbol")) for r in rows if r.get("symbol") and r.get("status") == status_main
+        }
+        hit_stats = svc.load_limit_hit_stats(as_of, consec_col, ladder_symbols, today_hits)
         for r in rows:
             sym = r.get("symbol")
             if not sym:
                 continue
-            r["limit_hit_count"] = hit_counts.get(sym, 0) + (1 if r.get("status") == status_main else 0)
+            stat = hit_stats.get(sym)
+            r["limit_hit_count"] = stat["days"] if stat else None
+            r["limit_hit_boards"] = stat["boards"] if stat else None
 
     # ── fuyao 涨跌停池兜底 (depth5 sealed 未就绪时才拉取, 避免热路径远程调用;
     #    表格模式 include_pool=true 时始终加载, 透传涨停原因/封单额/开板次数) ──

@@ -1656,8 +1656,10 @@ export interface LimitLadderStock {
   turnover_rate?: number | null
   float_market_cap?: number | null
   vol_ratio_5d?: number | null
-  /** 近10个交易日涨/跌停命中天数 (含当日; 仅 include_pool 请求返回) */
+  /** 涨/跌停统计: 首末命中日间交易日数 (X天; 仅 include_pool 请求返回) */
   limit_hit_count?: number | null
+  /** 涨/跌停统计: 区间内涨/跌停命中次数 (Y板; 仅 include_pool 请求返回) */
+  limit_hit_boards?: number | null
   /** fuyao 涨跌停池原始字段 (seal_money/limit_up_reason/open_times/limit_up_time 等; include_pool 或 sealed 降级时附带) */
   pool?: Record<string, unknown> | null
   /** 涨停类型权威值 (ext_limit_up_concept reason: 「T字涨停||放量涨停」等; 概念分组数据源) */
