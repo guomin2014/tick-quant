@@ -1,0 +1,1105 @@
+import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useQuery } from '@tanstack/react-query'
+import { ArrowDown, ArrowUp, ArrowUpDown, Crown, Flame, Plus, RefreshCw, Settings2, X } from 'lucide-react'
+import { PageHeader } from '@/components/PageHeader'
+import { EmptyState } from '@/components/EmptyState'
+import { ErrorState } from '@/components/ErrorState'
+import { Modal } from '@/components/Modal'
+import { StockPreviewDialog } from '@/components/StockPreviewDialog'
+import {
+  api,
+  type ConceptLeaderCell,
+  type ConceptLeaderStock,
+  type ConceptLeaderTab,
+} from '@/lib/api'
+import { QK } from '@/lib/queryKeys'
+import {
+  storage,
+  type ConceptLeaderConfig,
+  type ConceptLeaderMappingRule,
+} from '@/lib/storage'
+import { priceColorClass } from '@/lib/format'
+import { cn } from '@/lib/cn'
+import { toNavItems, type NavItem } from '@/lib/listNav'
+import {
+  BOARD_FILTER_TABS,
+  DEFAULT_BOARD_FILTER_KEYS,
+  matchesBoardFilters,
+  type BoardFilterKey,
+} from '@/lib/boardFilter'
+
+const DEFAULT_CONFIG: ConceptLeaderConfig = {
+  topN: 10,
+  windowDays: 30,
+  recentDays: 3,
+  leaderDays: 5,
+  mappings: [],
+  excludedConcepts: [],
+  minLimitCount: 0,
+  recentLimitDays: 0,
+}
+
+function clampInt(v: unknown, lo: number, hi: number, fallback: number): number {
+  const n = typeof v === 'number' ? v : Number(v)
+  if (!Number.isFinite(n)) return fallback
+  return Math.max(lo, Math.min(hi, Math.round(n)))
+}
+
+function loadConfig(): ConceptLeaderConfig {
+  const raw = storage.conceptLeaderConfig.get(DEFAULT_CONFIG)
+  const mappings: ConceptLeaderMappingRule[] = Array.isArray(raw?.mappings)
+    ? raw.mappings.map(m => ({
+        from: String(m?.from ?? ''),
+        to: String(m?.to ?? ''),
+        start_date: m?.start_date ? String(m.start_date) : undefined,
+        end_date: m?.end_date ? String(m.end_date) : undefined,
+      }))
+    : []
+  const excludedConcepts = Array.isArray(raw?.excludedConcepts)
+    ? Array.from(new Set(raw.excludedConcepts.map(x => String(x ?? '').trim()).filter(Boolean)))
+    : []
+  return {
+    topN: clampInt(raw?.topN, 1, 50, DEFAULT_CONFIG.topN),
+    windowDays: clampInt(raw?.windowDays, 1, 250, DEFAULT_CONFIG.windowDays),
+    recentDays: clampInt(raw?.recentDays, 1, 60, DEFAULT_CONFIG.recentDays),
+    leaderDays: clampInt(raw?.leaderDays, 1, 60, DEFAULT_CONFIG.leaderDays),
+    mappings,
+    excludedConcepts,
+    minLimitCount: clampInt(raw?.minLimitCount, 0, 999, DEFAULT_CONFIG.minLimitCount),
+    recentLimitDays: clampInt(raw?.recentLimitDays, 0, 250, DEFAULT_CONFIG.recentLimitDays),
+  }
+}
+
+/** 所有数值配置统一收敛为合法整数, 避免旧本地配置/热更新状态缺字段时拼出非法查询参数 */
+function sanitizeConfig(c: ConceptLeaderConfig): ConceptLeaderConfig {
+  return {
+    ...c,
+    topN: clampInt(c.topN, 1, 50, DEFAULT_CONFIG.topN),
+    windowDays: clampInt(c.windowDays, 1, 250, DEFAULT_CONFIG.windowDays),
+    recentDays: clampInt(c.recentDays, 1, 60, DEFAULT_CONFIG.recentDays),
+    leaderDays: clampInt(c.leaderDays, 1, 60, DEFAULT_CONFIG.leaderDays),
+    minLimitCount: clampInt(c.minLimitCount, 0, 999, DEFAULT_CONFIG.minLimitCount),
+    recentLimitDays: clampInt(c.recentLimitDays, 0, 250, DEFAULT_CONFIG.recentLimitDays),
+  }
+}
+
+/** 只把完整且日期区间有效的规则发给后端, 避免编辑中途触发 400 */
+function activeMappings(mappings: ConceptLeaderMappingRule[]): ConceptLeaderMappingRule[] {
+  const out: ConceptLeaderMappingRule[] = []
+  for (const rule of mappings) {
+    const from = rule.from.trim()
+    const to = rule.to.trim()
+    if (!from || !to) continue
+    const start = rule.start_date?.trim() || undefined
+    const end = rule.end_date?.trim() || undefined
+    if (start && end && start > end) continue
+    out.push({ from, to, start_date: start, end_date: end })
+  }
+  return out
+}
+
+const BOARD_FILTER_KEY_SET = new Set<string>(BOARD_FILTER_TABS.map(t => t.key))
+
+function loadBoardFilters(): Set<BoardFilterKey> {
+  const raw = storage.conceptLeaderBoard.get([])
+  const valid = raw.filter((k): k is BoardFilterKey => BOARD_FILTER_KEY_SET.has(k))
+  return new Set(valid.length ? valid : DEFAULT_BOARD_FILTER_KEYS)
+}
+
+/** 表格内百分比格式: 与参考表格一致, 正数不带 + 号 */
+function fmtCellPct(v: number | null | undefined): string {
+  if (v == null || !Number.isFinite(v)) return '—'
+  return `${(v * 100).toFixed(2)}%`
+}
+
+/** 涨跌停日配色: 跌停绿 / 一字紫 / T字橙 / 其余涨停红 */
+function limitToneClass(type: string): string {
+  if (type.includes('跌停')) return 'bg-green-600'
+  if (type.includes('一字')) return 'bg-violet-700'
+  if (type.includes('T字')) return 'bg-amber-500'
+  return 'bg-red-600'
+}
+
+/** 固定列定义: 左右滚动时 sticky 的 6 列 (代码 / 名称 / 涨停统计 / 5日 / 10日 / 20日涨幅) */
+const FIXED_TABLE_COLS = [
+  { key: 'code', label: '代码', left: 0, width: 70, align: 'text-left' },
+  { key: 'name', label: '名称', left: 70, width: 96, align: 'text-left' },
+  { key: 'stats', label: '涨停统计', left: 166, width: 78, align: 'text-center' },
+  { key: 'ret_5d', label: '5日涨幅', left: 244, width: 74, align: 'text-right' },
+  { key: 'ret_10d', label: '10日涨幅', left: 318, width: 78, align: 'text-right' },
+  { key: 'ret_20d', label: '20日涨幅', left: 396, width: 78, align: 'text-right' },
+] as const
+
+type SortKey = 'limit_count' | 'ret_5d' | 'ret_10d' | 'ret_20d'
+interface SortSpec {
+  key: SortKey
+  dir: 'asc' | 'desc'
+}
+
+const COL_SORT_KEY: Partial<Record<(typeof FIXED_TABLE_COLS)[number]['key'], SortKey>> = {
+  stats: 'limit_count',
+  ret_5d: 'ret_5d',
+  ret_10d: 'ret_10d',
+  ret_20d: 'ret_20d',
+}
+
+const SORT_LABELS: Record<SortKey, string> = {
+  limit_count: '涨停统计',
+  ret_5d: '5日涨幅',
+  ret_10d: '10日涨幅',
+  ret_20d: '20日涨幅',
+}
+
+function sortValue(stock: ConceptLeaderStock, key: SortKey): number | null {
+  switch (key) {
+    case 'limit_count': return stock.limit_count
+    case 'ret_5d': return stock.ret_5d
+    case 'ret_10d': return stock.ret_10d
+    case 'ret_20d': return stock.ret_20d
+  }
+}
+
+/** 多字段排序: 按点击优先级依次比较; 空值始终沉底; 全部相等保持后端原始顺序 */
+function sortStocks(rows: ConceptLeaderStock[], specs: SortSpec[]): ConceptLeaderStock[] {
+  if (!specs.length) return rows
+  return rows
+    .map((stock, index) => ({ stock, index }))
+    .sort((a, b) => {
+      for (const spec of specs) {
+        const av = sortValue(a.stock, spec.key)
+        const bv = sortValue(b.stock, spec.key)
+        if (av == null && bv == null) continue
+        if (av == null) return 1
+        if (bv == null) return -1
+        if (av !== bv) return spec.dir === 'asc' ? av - bv : bv - av
+      }
+      return a.index - b.index
+    })
+    .map(item => item.stock)
+}
+
+function useNumberInput(
+  value: number,
+  min: number,
+  max: number,
+  onChange: (v: number) => void,
+) {
+  const [draft, setDraft] = useState(String(value))
+  useEffect(() => setDraft(String(value)), [value])
+  const commit = () => {
+    const n = Number(draft)
+    if (Number.isFinite(n) && Number.isInteger(n) && n >= min && n <= max) onChange(n)
+    else setDraft(String(value))
+  }
+  const handleChange = (raw: string) => {
+    setDraft(raw)
+    const n = Number(raw)
+    if (raw.trim() !== '' && Number.isFinite(n) && Number.isInteger(n) && n >= min && n <= max) {
+      onChange(n)
+    }
+  }
+  return { draft, commit, handleChange }
+}
+
+const NUMBER_INPUT_CLS =
+  'h-7 w-20 rounded-md border border-border bg-base px-2 text-center text-xs tabular-nums text-foreground outline-none transition-colors focus:border-accent/50'
+
+function NumberField({
+  label,
+  addonBefore,
+  value,
+  min,
+  max,
+  unit,
+  onChange,
+}: {
+  label: string
+  addonBefore?: string
+  value: number
+  min: number
+  max: number
+  unit?: string
+  onChange: (v: number) => void
+}) {
+  const { draft, commit, handleChange } = useNumberInput(value, min, max, onChange)
+  return (
+    <label className="flex min-w-0 flex-col gap-1.5 text-[11px] text-muted">
+      <span className="whitespace-pre-line">{label}</span>
+      <span className="flex items-center gap-1.5 whitespace-nowrap">
+        {addonBefore && <span className="text-[11px] text-muted">{addonBefore}</span>}
+        <input
+          type="number"
+          min={min}
+          max={max}
+          value={draft}
+          onChange={e => handleChange(e.target.value)}
+          onBlur={commit}
+          onKeyDown={e => {
+            if (e.key === 'Enter') (e.target as HTMLInputElement).blur()
+          }}
+          className={NUMBER_INPUT_CLS}
+        />
+        {unit && <span className="text-[11px] text-muted">{unit}</span>}
+      </span>
+    </label>
+  )
+}
+
+/** 行内数字条件: 前缀 输入框 后缀 (如「涨停次数 >= [ ] 次（0=不启用）」) */
+function InlineNumberField({
+  before,
+  after,
+  value,
+  min,
+  max,
+  onChange,
+}: {
+  before: string
+  after: string
+  value: number
+  min: number
+  max: number
+  onChange: (v: number) => void
+}) {
+  const { draft, commit, handleChange } = useNumberInput(value, min, max, onChange)
+  return (
+    <label className="flex items-center gap-1.5 text-[11px] text-muted">
+      <span>{before}</span>
+      <input
+        type="number"
+        min={min}
+        max={max}
+        value={draft}
+        onChange={e => handleChange(e.target.value)}
+        onBlur={commit}
+        onKeyDown={e => {
+          if (e.key === 'Enter') (e.target as HTMLInputElement).blur()
+        }}
+        className={NUMBER_INPUT_CLS}
+      />
+      <span>{after}</span>
+    </label>
+  )
+}
+
+function MappingEditor({
+  rules,
+  onChange,
+}: {
+  rules: ConceptLeaderMappingRule[]
+  onChange: (rules: ConceptLeaderMappingRule[]) => void
+}) {
+  const updateRule = (idx: number, patch: Partial<ConceptLeaderMappingRule>) => {
+    onChange(rules.map((r, i) => (i === idx ? { ...r, ...patch } : r)))
+  }
+  const inputCls =
+    'h-7 rounded-md border border-border bg-base px-2 text-xs text-foreground outline-none focus:border-accent/50'
+  return (
+    <div className="space-y-1.5">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="text-[11px] text-muted">
+          分组名称映射
+          <span className="ml-1.5 text-muted/70">
+            在指定交易日或时间段内，把 A 概念归入 B 分组统计（开始/结束留空表示不限，单日可将起止设为同一天）；仅影响分组统计与 tab，不影响总龙头展示的真实概念
+          </span>
+        </div>
+        <button
+          onClick={() => onChange([...rules, { from: '', to: '' }])}
+          className="inline-flex items-center gap-1 rounded-md border border-border px-2 py-1 text-[11px] text-secondary transition-colors hover:border-accent/50 hover:text-accent"
+        >
+          <Plus className="h-3 w-3" />添加映射
+        </button>
+      </div>
+      {rules.length === 0 ? (
+        <div className="text-[11px] text-muted/60">未配置映射规则</div>
+      ) : (
+        <div className="flex flex-wrap gap-1.5">
+          {rules.map((rule, idx) => (
+            <div
+              key={idx}
+              className="flex flex-wrap items-center gap-1 rounded-lg border border-border/70 bg-base/40 px-2 py-1"
+            >
+              <input
+                type="date"
+                aria-label="映射开始日期"
+                title="开始日期（留空=不限）"
+                value={rule.start_date ?? ''}
+                onChange={e => updateRule(idx, { start_date: e.target.value || undefined })}
+                className={inputCls}
+              />
+              <span className="text-[11px] text-muted">~</span>
+              <input
+                type="date"
+                aria-label="映射结束日期"
+                title="结束日期（留空=不限）"
+                value={rule.end_date ?? ''}
+                onChange={e => updateRule(idx, { end_date: e.target.value || undefined })}
+                className={inputCls}
+              />
+              <input
+                type="text"
+                placeholder="原概念名"
+                aria-label="原概念名"
+                value={rule.from}
+                onChange={e => updateRule(idx, { from: e.target.value })}
+                className={cn(inputCls, 'w-28')}
+              />
+              <span className="text-[11px] text-muted">→</span>
+              <input
+                type="text"
+                placeholder="映射为"
+                aria-label="映射后的分组名"
+                value={rule.to}
+                onChange={e => updateRule(idx, { to: e.target.value })}
+                className={cn(inputCls, 'w-28')}
+              />
+              <button
+                onClick={() => onChange(rules.filter((_, i) => i !== idx))}
+                title="删除映射"
+                className="rounded-md p-1 text-muted transition-colors hover:bg-bear/10 hover:text-bear"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  )
+}
+
+function LimitCell({
+  cell,
+  leader,
+}: {
+  cell: number | { type: string; concepts: string[] } | null
+  leader: boolean
+}) {
+  if (cell == null) return <span className="text-muted/50">—</span>
+  if (typeof cell === 'number') {
+    return (
+      <span className={cn('font-mono text-[11px] tabular-nums', priceColorClass(cell))}>
+        {fmtCellPct(cell)}
+      </span>
+    )
+  }
+  const concepts = cell.concepts.filter(Boolean)
+  return (
+    <div
+      title={concepts.length ? `${cell.type} · ${concepts.join('、')}` : cell.type}
+      className={cn(
+        'flex min-h-[26px] w-full flex-col items-center justify-center rounded-sm px-1 py-1 text-center leading-tight text-white',
+        limitToneClass(cell.type),
+      )}
+    >
+      <span className="whitespace-nowrap text-[11px] font-medium">{cell.type}</span>
+      {leader && concepts.length > 0 && (
+        <span className="mt-0.5 max-w-[88px] truncate whitespace-nowrap text-[10px] text-white/95">
+          {concepts.join('/')}
+        </span>
+      )}
+    </div>
+  )
+}
+
+function ExcludedConceptsEditor({
+  values,
+  onChange,
+}: {
+  values: string[]
+  onChange: (values: string[]) => void
+}) {
+  const [input, setInput] = useState('')
+  const addTokens = (raw: string) => {
+    const tokens = raw
+      .split(/[,，\n]/)
+      .map(s => s.trim())
+      .filter(Boolean)
+    if (!tokens.length) return
+    const next = [...values]
+    for (const token of tokens) {
+      if (!next.includes(token)) next.push(token)
+    }
+    onChange(next)
+    setInput('')
+  }
+  return (
+    <div className="space-y-1.5">
+      <div className="text-[11px] text-muted">
+        过滤概念
+        <span className="ml-1.5 text-muted/70">
+          填入的概念分组不会出现在下方 tab 与统计中（按映射后的分组名精确匹配；可填多个，回车或逗号分隔）
+        </span>
+      </div>
+      <div className="flex flex-wrap items-center gap-1.5 rounded-lg border border-border bg-base/40 px-2 py-1.5">
+        {values.map(v => (
+          <span
+            key={v}
+            className="inline-flex items-center gap-1 rounded-md bg-elevated px-2 py-0.5 text-[11px] text-foreground"
+          >
+            {v}
+            <button
+              onClick={() => onChange(values.filter(x => x !== v))}
+              title="移除"
+              className="text-muted transition-colors hover:text-bear"
+            >
+              <X className="h-3 w-3" />
+            </button>
+          </span>
+        ))}
+        <input
+          value={input}
+          onChange={e => {
+            const val = e.target.value
+            if (/[,，\n]/.test(val)) addTokens(val)
+            else setInput(val)
+          }}
+          onKeyDown={e => {
+            if (e.nativeEvent.isComposing) return
+            if (e.key === 'Enter') {
+              e.preventDefault()
+              addTokens(input)
+            } else if (e.key === 'Backspace' && !input && values.length) {
+              onChange(values.slice(0, -1))
+            }
+          }}
+          onBlur={() => addTokens(input)}
+          placeholder={values.length ? '继续添加…' : '输入概念名后回车或逗号添加'}
+          className="h-6 min-w-[10rem] flex-1 bg-transparent text-xs text-foreground outline-none placeholder:text-muted/50"
+        />
+      </div>
+    </div>
+  )
+}
+
+function ConfigDialog({
+  config,
+  onSave,
+  onClose,
+}: {
+  config: ConceptLeaderConfig
+  onSave: (next: ConceptLeaderConfig) => void
+  onClose: () => void
+}) {
+  const [draft, setDraft] = useState<ConceptLeaderConfig>(config)
+  return (
+    <Modal
+      onClose={onClose}
+      labelledBy="concept-leader-config-title"
+      panelClassName="w-[92vw] max-w-4xl max-h-[85vh] overflow-hidden rounded-2xl border border-border bg-surface shadow-xl"
+    >
+      <div className="flex max-h-[85vh] flex-col">
+        <div className="flex items-center justify-between border-b border-border px-4 py-3">
+          <h3 id="concept-leader-config-title" className="text-sm font-semibold text-foreground">
+            概念龙头配置
+          </h3>
+          <button
+            onClick={onClose}
+            title="关闭"
+            className="p-1 text-muted transition-colors hover:bg-elevated hover:text-foreground"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+        <div className="space-y-4 overflow-y-auto px-4 py-4">
+          <div className="grid grid-cols-1 gap-x-4 gap-y-4 rounded-xl border border-border/60 bg-base/25 p-3 sm:grid-cols-2 lg:grid-cols-4">
+            <NumberField
+              label="统计范围"
+              addonBefore="最近"
+              value={draft.windowDays}
+              min={1}
+              max={250}
+              unit="个交易日"
+              onChange={v => setDraft(d => ({ ...d, windowDays: v }))}
+            />
+            <NumberField
+              label="显示普通分组"
+              addonBefore="Top"
+              value={draft.topN}
+              min={1}
+              max={50}
+              unit="个"
+              onChange={v => setDraft(d => ({ ...d, topN: v }))}
+            />
+            <NumberField
+              label="显示特殊分组"
+              addonBefore="最近"
+              value={draft.recentDays}
+              min={1}
+              max={60}
+              unit="个交易日出现"
+              onChange={v => setDraft(d => ({ ...d, recentDays: v }))}
+            />
+            <NumberField
+              label="晋级总龙条件"
+              addonBefore="连续涨停"
+              value={draft.leaderDays}
+              min={1}
+              max={60}
+              unit="天"
+              onChange={v => setDraft(d => ({ ...d, leaderDays: v }))}
+            />
+          </div>
+          <div className="space-y-3 border-t border-border/60 pt-3">
+            <div className="text-[11px] text-muted">
+              过滤条件
+              <span className="ml-1.5 text-muted/70">
+                对所有概念分组生效（总龙头除外）；两个条件为或者关系：满足任意一个条件即显示（0=不启用该条件）
+              </span>
+            </div>
+            <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
+              <InlineNumberField
+                before="涨停次数 >="
+                after="次（0=不启用）"
+                value={draft.minLimitCount}
+                min={0}
+                max={999}
+                onChange={v => setDraft(d => ({ ...d, minLimitCount: v }))}
+              />
+              <InlineNumberField
+                before="最近"
+                after="个交易日内有涨停（0=不启用）"
+                value={draft.recentLimitDays}
+                min={0}
+                max={250}
+                onChange={v => setDraft(d => ({ ...d, recentLimitDays: v }))}
+              />
+            </div>
+          </div>
+          <div className="border-t border-border/60 pt-3">
+            <ExcludedConceptsEditor
+              values={draft.excludedConcepts}
+              onChange={excludedConcepts => setDraft(d => ({ ...d, excludedConcepts }))}
+            />
+          </div>
+          <div className="border-t border-border/60 pt-3">
+            <MappingEditor
+              rules={draft.mappings}
+              onChange={mappings => setDraft(d => ({ ...d, mappings }))}
+            />
+          </div>
+        </div>
+        <div className="flex justify-end gap-2 border-t border-border px-4 py-3">
+          <button
+            onClick={onClose}
+            className="rounded-lg border border-border px-3 py-1.5 text-xs text-secondary transition-colors hover:bg-elevated hover:text-foreground"
+          >
+            取消
+          </button>
+          <button
+            onClick={() => {
+              onSave(draft)
+              onClose()
+            }}
+            className="rounded-lg border border-accent/50 bg-accent/15 px-3 py-1.5 text-xs font-medium text-accent transition-colors hover:bg-accent/25"
+          >
+            保存
+          </button>
+        </div>
+      </div>
+    </Modal>
+  )
+}
+
+/** 最近 recentDays 个交易日内是否有涨停 (跌停不算) */
+function hasRecentLimitUp(stock: ConceptLeaderStock, days: string[], recentDays: number): boolean {
+  if (recentDays <= 0) return true
+  const start = Math.max(0, days.length - recentDays)
+  for (let i = start; i < days.length; i++) {
+    const cell = stock.cells[i]
+    if (cell != null && typeof cell === 'object' && !cell.type.includes('跌停')) return true
+  }
+  return false
+}
+
+function LeaderTable({
+  tab,
+  stocks,
+  days,
+  boardKeys,
+  minLimitCount,
+  recentLimitDays,
+  recentDays,
+  onStockClick,
+  activeSymbol,
+}: {
+  tab: ConceptLeaderTab | undefined
+  stocks: Record<string, ConceptLeaderStock>
+  days: string[]
+  boardKeys: Set<BoardFilterKey>
+  minLimitCount: number
+  recentLimitDays: number
+  recentDays: number
+  onStockClick: (symbol: string, name?: string, navList?: NavItem[]) => void
+  activeSymbol: string | null
+}) {
+  const [sortSpecs, setSortSpecs] = useState<SortSpec[]>([])
+  const [filterDay, setFilterDay] = useState<string | null>(null)
+  if (!tab) return null
+  const isLeader = tab.kind === 'leader'
+  const allRows = tab.symbols.map(sym => stocks[sym]).filter((s): s is ConceptLeaderStock => Boolean(s))
+  // 涨停次数 / 最近涨停 过滤仅作用于概念分组 tab, 总龙头 tab 保持后端返回的完整龙头列表
+  const configRows = isLeader ? allRows : allRows.filter(stock => {
+    const countActive = minLimitCount > 0
+    const recentActive = recentLimitDays > 0
+    if (!countActive && !recentActive) return true
+    // 两个条件为或者关系: 满足任意一个即显示 (未启用/0 的条件不参与判断)
+    const keepByCount = countActive && stock.limit_count >= minLimitCount
+    const keepByRecent = recentActive && hasRecentLimitUp(stock, days, recentLimitDays)
+    return keepByCount || keepByRecent
+  })
+  const boardRows = configRows.filter(stock => matchesBoardFilters(stock.symbol, stock.name, boardKeys))
+  const filterIdx = filterDay ? days.indexOf(filterDay) : -1
+  const rawRows = filterIdx >= 0
+    ? boardRows.filter(stock => {
+        const cell = stock.cells[filterIdx]
+        return cell != null && typeof cell === 'object'
+      })
+    : boardRows
+  const rows = sortStocks(rawRows, sortSpecs)
+  const navList = toNavItems(rows)
+  const fixedTh = 'sticky top-0 z-40 h-9 whitespace-nowrap border-b border-border bg-elevated px-2 text-[11px] font-medium text-muted'
+  const fixedTd = 'sticky z-10 whitespace-nowrap border-b border-border/40 bg-surface px-2 group-hover:bg-elevated'
+  const colStyle = (key: (typeof FIXED_TABLE_COLS)[number]['key']) => {
+    const col = FIXED_TABLE_COLS.find(c => c.key === key)
+    if (!col) return undefined
+    return { left: col.left, width: col.width, minWidth: col.width, maxWidth: col.width }
+  }
+  const toggleSort = (key: SortKey) => {
+    setSortSpecs(prev => {
+      const idx = prev.findIndex(s => s.key === key)
+      if (idx === -1) return [...prev, { key, dir: 'desc' }]
+      if (prev[idx].dir === 'desc') return prev.map((s, i) => (i === idx ? { ...s, dir: 'asc' } : s))
+      return prev.filter((_, i) => i !== idx)
+    })
+  }
+  const returnCells: { key: 'ret_5d' | 'ret_10d' | 'ret_20d'; value: (s: ConceptLeaderStock) => number | null }[] = [
+    { key: 'ret_5d', value: s => s.ret_5d },
+    { key: 'ret_10d', value: s => s.ret_10d },
+    { key: 'ret_20d', value: s => s.ret_20d },
+  ]
+  return (
+    <section className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-2xl border border-border bg-surface">
+      <div className="flex flex-wrap items-center gap-3 border-b border-border px-4 py-2.5">
+        <div className="flex items-center gap-1.5 text-sm font-semibold text-foreground">
+          {isLeader ? <Crown className="h-4 w-4 text-amber-400" /> : <Flame className="h-4 w-4 text-red-400" />}
+          {tab.label}
+        </div>
+        <span className="text-[11px] text-muted">
+          {rows.length !== allRows.length ? `${rows.length}/${allRows.length} 只` : `${allRows.length} 只`}
+        </span>
+        {tab.kind === 'concept' && tab.appear_days != null && (
+          <span className="text-[11px] text-muted">窗口内出现 {tab.appear_days} 天</span>
+        )}
+        {tab.recent3 && (
+          <span className="rounded-full bg-amber-400/15 px-2 py-0.5 text-[10px] font-medium text-amber-400">
+            最近连续{recentDays}天出现
+          </span>
+        )}
+        <div className="ml-auto flex flex-wrap items-center gap-2">
+          {filterDay && (
+            <div className="flex items-center gap-1 rounded-md bg-amber-400/15 px-2 py-0.5 text-[11px] text-amber-400">
+              <span>当日涨跌停: {filterDay.replace(/-/g, '')}</span>
+              <button
+                onClick={() => setFilterDay(null)}
+                title="清除日期筛选"
+                className="ml-0.5 text-muted transition-colors hover:text-foreground"
+              >
+                <X className="h-3 w-3" />
+              </button>
+            </div>
+          )}
+          {sortSpecs.length > 0 && (
+            <div className="flex items-center gap-1 rounded-md bg-accent/10 px-2 py-0.5 text-[11px] text-accent">
+              <span>排序:</span>
+              {sortSpecs.map((spec, idx) => (
+                <span key={spec.key}>
+                  {idx > 0 && <span className="text-muted"> · </span>}
+                  {SORT_LABELS[spec.key]}{spec.dir === 'desc' ? '↓' : '↑'}
+                </span>
+              ))}
+              <button
+                onClick={() => setSortSpecs([])}
+                title="清除排序"
+                className="ml-0.5 text-muted transition-colors hover:text-foreground"
+              >
+                <X className="h-3 w-3" />
+              </button>
+            </div>
+          )}
+          <span className="text-[11px] text-muted">
+            点击表头可多列排序；点击日期列可筛选当日涨停/跌停
+          </span>
+        </div>
+      </div>
+      <div className="min-h-0 flex-1 overflow-auto">
+        {rows.length === 0 ? (
+          <div className="flex h-40 items-center justify-center text-xs text-muted">
+            {allRows.length === 0
+              ? isLeader ? '统计窗口内没有满足连续涨停天数的股票' : '该分组在统计窗口内暂无涨停股票'
+              : configRows.length === 0
+                ? '当前涨停次数/最近涨停过滤条件下没有股票'
+                : boardRows.length === 0
+                  ? '当前板块/ST 过滤条件下没有股票'
+                  : `该日期（${filterDay?.replace(/-/g, '') ?? ''}）没有涨停或跌停的股票`}
+          </div>
+        ) : (
+          <table className="min-w-max border-separate border-spacing-0 text-xs">
+            <thead>
+              <tr>
+                {FIXED_TABLE_COLS.map(col => {
+                  const sortKey = COL_SORT_KEY[col.key]
+                  const sortIdx = sortKey ? sortSpecs.findIndex(s => s.key === sortKey) : -1
+                  const activeSpec = sortIdx >= 0 && sortKey ? sortSpecs[sortIdx] : null
+                  const justify = col.align === 'text-center' ? 'justify-center' : col.align === 'text-right' ? 'justify-end' : 'justify-start'
+                  return (
+                    <th
+                      key={col.key}
+                      className={cn(fixedTh, col.align)}
+                      style={colStyle(col.key)}
+                      title={col.key === 'stats' ? '窗口内涨停次数 / 统计交易日数' : undefined}
+                    >
+                      {sortKey ? (
+                        <button
+                          onClick={() => toggleSort(sortKey)}
+                          title="点击排序：降序 → 升序 → 取消（可多列组合）"
+                          className={cn(
+                            'inline-flex w-full items-center gap-0.5 text-[11px] font-medium transition-colors',
+                            justify,
+                            activeSpec ? 'text-accent' : 'text-muted hover:text-foreground',
+                          )}
+                        >
+                          <span>{col.label}</span>
+                          {activeSpec ? (
+                            <>
+                              {activeSpec.dir === 'desc'
+                                ? <ArrowDown className="h-3 w-3" />
+                                : <ArrowUp className="h-3 w-3" />}
+                              {sortSpecs.length > 1 && (
+                                <span className="rounded bg-accent/20 px-1 text-[9px] leading-3 text-accent">
+                                  {sortIdx + 1}
+                                </span>
+                              )}
+                            </>
+                          ) : (
+                            <ArrowUpDown className="h-3 w-3 opacity-40" />
+                          )}
+                        </button>
+                      ) : (
+                        col.label
+                      )}
+                    </th>
+                  )
+                })}
+                {days.map(day => {
+                  const active = filterDay === day
+                  return (
+                    <th
+                      key={day}
+                      className={cn(
+                        'sticky top-0 z-20 h-9 whitespace-nowrap border-b border-border px-2 text-[11px] font-medium',
+                        active ? 'bg-accent/15 text-accent' : 'bg-elevated text-muted',
+                      )}
+                    >
+                      <button
+                        onClick={() => setFilterDay(cur => (cur === day ? null : day))}
+                        title="点击筛选当日有涨停或跌停的股票，再次点击取消"
+                        className={cn(
+                          'inline-flex w-full items-center justify-center gap-0.5 transition-colors',
+                          active ? 'font-semibold text-accent' : 'hover:text-foreground',
+                        )}
+                      >
+                        {day.replace(/-/g, '')}
+                      </button>
+                    </th>
+                  )
+                })}
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map(stock => (
+                <tr
+                  key={stock.symbol}
+                  onClick={() => onStockClick(stock.symbol, stock.name || undefined, navList)}
+                  className={cn(
+                    'group cursor-pointer',
+                    stock.symbol === activeSymbol && 'bg-accent/10',
+                  )}
+                >
+                  <td className={cn(fixedTd, 'font-mono text-foreground')} style={colStyle('code')} title={stock.symbol}>
+                    {stock.code}
+                  </td>
+                  <td className={cn(fixedTd, 'truncate font-medium text-foreground')} style={colStyle('name')} title={stock.name}>
+                    {stock.name || '—'}
+                  </td>
+                  <td className={cn(fixedTd, 'text-center font-mono tabular-nums text-secondary')} style={colStyle('stats')}>
+                    {stock.limit_count}/{days.length}
+                  </td>
+                  {returnCells.map(col => {
+                    const ret = col.value(stock)
+                    return (
+                      <td
+                        key={col.key}
+                        className={cn(
+                          fixedTd,
+                          'text-right font-mono text-[11px] tabular-nums',
+                          priceColorClass(ret),
+                        )}
+                        style={colStyle(col.key)}
+                      >
+                        {fmtCellPct(ret)}
+                      </td>
+                    )
+                  })}
+                  {stock.cells.map((cell: ConceptLeaderCell, idx) => (
+                    <td
+                      key={idx}
+                      className="w-[92px] min-w-[92px] border-b border-border/40 px-1 py-1 text-center align-middle group-hover:bg-elevated/40"
+                    >
+                      <LimitCell cell={cell} leader={isLeader} />
+                    </td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </div>
+    </section>
+  )
+}
+
+export function ConceptLeader() {
+  const [config, setConfig] = useState<ConceptLeaderConfig>(loadConfig)
+  const [showConfig, setShowConfig] = useState(false)
+  const [activeKey, setActiveKey] = useState('leader')
+  const [previewSymbol, setPreviewSymbol] = useState<string | null>(null)
+  const [previewName, setPreviewName] = useState('')
+  const [previewNavList, setPreviewNavList] = useState<NavItem[]>([])
+  const [boardKeys, setBoardKeys] = useState<Set<BoardFilterKey>>(loadBoardFilters)
+
+  const toggleBoard = useCallback((key: BoardFilterKey) => {
+    setBoardKeys(prev => {
+      const next = new Set(prev)
+      if (next.has(key)) next.delete(key)
+      else next.add(key)
+      storage.conceptLeaderBoard.set([...next])
+      return next
+    })
+  }, [])
+
+  const sentMappings = useMemo(() => activeMappings(config.mappings), [config.mappings])
+  const sentExcluded = useMemo(() => {
+    const seen = new Set<string>()
+    const out: string[] = []
+    for (const v of config.excludedConcepts) {
+      const trimmed = v.trim()
+      if (trimmed && !seen.has(trimmed)) {
+        seen.add(trimmed)
+        out.push(trimmed)
+      }
+    }
+    return out
+  }, [config.excludedConcepts])
+  const queryConfig = useMemo(() => sanitizeConfig(config), [config])
+  const paramsKey = useMemo(
+    () => JSON.stringify({
+      windowDays: queryConfig.windowDays,
+      recentDays: queryConfig.recentDays,
+      leaderDays: queryConfig.leaderDays,
+      topN: queryConfig.topN,
+      mappings: sentMappings,
+      excludedConcepts: sentExcluded,
+    }),
+    [queryConfig, sentMappings, sentExcluded],
+  )
+
+  const query = useQuery({
+    queryKey: QK.conceptLeader(undefined, paramsKey),
+    queryFn: () => api.conceptLeader({
+      windowDays: queryConfig.windowDays,
+      recentDays: queryConfig.recentDays,
+      leaderDays: queryConfig.leaderDays,
+      topN: queryConfig.topN,
+      mappings: sentMappings,
+      excludedConcepts: sentExcluded,
+    }),
+    placeholderData: prev => prev,
+    staleTime: 30_000,
+  })
+  const data = query.data
+  const tabs = data?.tabs ?? []
+
+  useEffect(() => {
+    if (tabs.length && !tabs.some(t => t.key === activeKey)) setActiveKey(tabs[0].key)
+  }, [tabs, activeKey])
+
+  const handleStockClick = useCallback((symbol: string, name?: string, navList?: NavItem[]) => {
+    setPreviewSymbol(symbol)
+    setPreviewName(name ?? '')
+    setPreviewNavList(navList ?? [])
+  }, [])
+
+  if (query.isLoading) {
+    return (
+      <div className="flex h-full items-center justify-center">
+        <RefreshCw className="h-5 w-5 animate-spin text-muted" />
+      </div>
+    )
+  }
+
+  if (query.isError && !data) {
+    return (
+      <div className="flex h-full flex-col">
+        <PageHeader title="概念龙头" />
+        <ErrorState
+          title="概念龙头数据加载失败"
+          hint="行情接口暂时不可用，请重试；多次失败可检查数据源配置"
+          retrying={query.isFetching}
+          onRetry={() => query.refetch()}
+        />
+      </div>
+    )
+  }
+
+  const days = data?.trading_days ?? []
+  const activeTab = tabs.find(t => t.key === activeKey) ?? tabs[0]
+
+  return (
+    <div className="flex h-full flex-col overflow-hidden">
+      <PageHeader
+        title="概念龙头"
+        subtitle={
+          data?.day_count
+            ? `${data.as_of} · 统计窗口 ${data.window_start} ~ ${data.as_of}（${data.day_count} 个交易日）`
+            : undefined
+        }
+        right={
+          <div className="flex items-center gap-1">
+            <div className="flex items-center gap-0.5">
+              {BOARD_FILTER_TABS.map(tab => (
+                <button
+                  key={tab.key}
+                  onClick={() => toggleBoard(tab.key)}
+                  title={boardKeys.has(tab.key) ? `点击取消${tab.label}` : `点击显示${tab.label}`}
+                  className={cn(
+                    'px-2 py-1 text-xs transition-colors',
+                    boardKeys.has(tab.key)
+                      ? 'bg-accent/15 font-medium text-accent'
+                      : 'text-secondary hover:bg-surface hover:text-foreground',
+                  )}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+            <div className="mx-1 h-4 w-px bg-border" />
+            <button
+              onClick={() => setShowConfig(true)}
+              className="p-1.5 text-muted hover:bg-surface hover:text-accent"
+              title="配置"
+            >
+              <Settings2 className="h-4 w-4" />
+            </button>
+            <button
+              onClick={() => query.refetch()}
+              disabled={query.isFetching}
+              className="p-1.5 text-muted hover:bg-surface disabled:opacity-50"
+              title="刷新"
+            >
+              <RefreshCw className={cn('h-4 w-4', query.isFetching && 'animate-spin')} />
+            </button>
+          </div>
+        }
+      />
+
+      <div className="min-h-0 flex-1 overflow-hidden px-6 py-5">
+        <div className="mx-auto flex h-full max-w-[1600px] flex-col gap-4">
+          {!data || days.length === 0 ? (
+            <EmptyState
+              icon={Flame}
+              title="暂无概念龙头数据"
+              hint="本地尚无行情的涨停数据或「涨停股票按概念分组」扩展数据，请先在数据页完成同步"
+            />
+          ) : (
+            <>
+              <div className="flex shrink-0 items-center gap-1.5 overflow-x-auto pb-1">
+                {tabs.map(tab => {
+                  const active = tab.key === (activeTab?.key ?? '')
+                  return (
+                    <button
+                      key={tab.key}
+                      onClick={() => setActiveKey(tab.key)}
+                      title={
+                        tab.kind === 'leader'
+                          ? `窗口内存在连续 ${config.leaderDays} 天涨停的股票`
+                          : `${tab.label} · 窗口内出现 ${tab.appear_days ?? 0} 天${tab.recent3 ? ` · 最近连续${config.recentDays}天出现` : ''}`
+                      }
+                      className={cn(
+                        'inline-flex shrink-0 items-center gap-1 rounded-lg border px-3 py-1.5 text-xs transition-colors',
+                        active
+                          ? 'border-accent/50 bg-accent/15 font-medium text-accent'
+                          : 'border-border bg-surface text-secondary hover:border-accent/30 hover:text-foreground',
+                      )}
+                    >
+                      {tab.kind === 'leader' && <Crown className="h-3.5 w-3.5 text-amber-400" />}
+                      <span>{tab.label}</span>
+                      {tab.kind === 'concept' && tab.appear_days != null && (
+                        <span className="text-[10px] text-muted">{tab.appear_days}天</span>
+                      )}
+                      {tab.recent3 && (
+                        <span className="rounded bg-amber-400/15 px-1 text-[10px] text-amber-400">{config.recentDays}连</span>
+                      )}
+                    </button>
+                  )
+                })}
+              </div>
+
+              <LeaderTable
+                key={activeTab?.key ?? 'none'}
+                tab={activeTab}
+                stocks={data.stocks}
+                days={days}
+                boardKeys={boardKeys}
+                minLimitCount={config.minLimitCount}
+                recentLimitDays={config.recentLimitDays}
+                recentDays={config.recentDays}
+                onStockClick={handleStockClick}
+                activeSymbol={previewSymbol}
+              />
+            </>
+          )}
+        </div>
+      </div>
+
+      {showConfig && (
+        <ConfigDialog
+          config={config}
+          onSave={next => {
+            const safe = sanitizeConfig(next)
+            setConfig(safe)
+            storage.conceptLeaderConfig.set(safe)
+          }}
+          onClose={() => setShowConfig(false)}
+        />
+      )}
+
+      {previewSymbol && (
+        <StockPreviewDialog
+          symbol={previewSymbol}
+          name={previewName}
+          onClose={() => {
+            setPreviewSymbol(null)
+            setPreviewName('')
+            setPreviewNavList([])
+          }}
+          navList={previewNavList}
+          onNavigate={(sym, n) => {
+            setPreviewSymbol(sym)
+            setPreviewName(n ?? '')
+          }}
+        />
+      )}
+    </div>
+  )
+}

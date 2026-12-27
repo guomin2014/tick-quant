@@ -372,6 +372,10 @@ def _dimension_rank(rows: list[dict], repo, kind: str, limit: int = 5, level: in
     groups: dict[str, dict[str, dict]] = {}
     group_source: dict[str, str] = {}  # 组名 → 首个命中的扩展字段 "configId.field" (看板成分股弹窗用)
     for config in store.load_all():
+        # 同 rps_rotation._load_concept_map_df: 维度归属只取 snapshot 分类表,
+        # 跳过 timeseries 事件表 (涨停题材标签等会污染成分归属)。
+        if getattr(config, "mode", "snapshot") == "timeseries":
+            continue
         field = _dimension_field(config, kind)
         if not field:
             continue

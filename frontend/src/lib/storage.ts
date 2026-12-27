@@ -41,6 +41,28 @@ export interface DefaultStrategyBasicFilter {
   boards: string[]
 }
 
+export interface ConceptLeaderMappingRule {
+  from: string
+  to: string
+  start_date?: string
+  end_date?: string
+}
+
+export interface ConceptLeaderConfig {
+  topN: number
+  windowDays: number
+  /** 特殊分组: 最近连续 N 个交易日都出现的概念 */
+  recentDays: number
+  leaderDays: number
+  mappings: ConceptLeaderMappingRule[]
+  /** 过滤概念分组名 (精确匹配, 命中后不出现在 tab 与统计中) */
+  excludedConcepts: string[]
+  /** 隐藏窗口内涨停次数小于该值的股票 (0=不过滤; 所有 tab 生效) */
+  minLimitCount: number
+  /** 最近 N 个交易日内无涨停则隐藏 (0=不过滤; 所有 tab 生效) */
+  recentLimitDays: number
+}
+
 export const storage = {
   /** 查询轮询 / SSE 配置 */
   queryConfig:          kv<unknown>('tf-stocks-query-config'),
@@ -162,6 +184,12 @@ export const storage = {
 
   /** 连板梯队 与昨日晋级对比视图开关 */
   limitLadderCompare:   kv<boolean>('limit-ladder-compare'),
+
+  /** 概念龙头配置: 前 N 分组 / 统计交易日窗口 / 总龙头连续涨停天数 / 分组名称映射 */
+  conceptLeaderConfig:  kv<ConceptLeaderConfig>('concept-leader-config'),
+
+  /** 概念龙头 板块/ST 过滤 (多选; 默认四个板块, 过滤 ST) */
+  conceptLeaderBoard:   kv<string[]>('concept-leader-board-filter'),
 
   /** 策略创建草稿（新建专用） */
   strategyDraft: kv<{ name: string; description: string; direction: string; style?: string; rules: string; code: string; step: number; strategyId: string; source?: 'ai' | 'custom' } | null>('strategy-draft'),

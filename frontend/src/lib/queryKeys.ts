@@ -115,6 +115,7 @@ export const QK = {
   stockAuctionBindings: ['stock-auction-bindings'] as const,
   marketSnapshot:       ['market-snapshot'] as const,
   limitLadder:          (asOf?: string) => ['limit-ladder', asOf] as const,
+  conceptLeader:        (asOf: string | undefined, params: string) => ['concept-leader', asOf ?? '', params] as const,
 
   // Backtest
   backtestStatus:       ['backtest-status'] as const,

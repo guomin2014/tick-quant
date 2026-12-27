@@ -1922,6 +1922,48 @@ def limit_ladder_compare(request: Request, as_of: Optional[date] = None):
     }
 
 
+@router.get("/concept-leader")
+def concept_leader(
+    request: Request,
+    as_of: date | None = None,
+    window_days: int = Query(30, ge=1, le=250, description="统计范围: 最近 N 个交易日"),
+    recent_days: int = Query(3, ge=1, le=60, description="特殊分组: 最近连续 N 个交易日都出现的概念"),
+    leader_days: int = Query(5, ge=1, le=60, description="进入总龙头的连续涨停天数"),
+    top_n: int = Query(10, ge=1, le=50, description="按出现天数展示前 N 个概念分组"),
+    mappings: str | None = Query(
+        None,
+        description='分组名称映射 JSON: [{"from":"A","to":"B","start_date":"YYYY-MM-DD","end_date":"YYYY-MM-DD"}]',
+    ),
+    exclude_concepts: str | None = Query(None, description="过滤概念分组 JSON 数组: [\"其他概念\"]"),
+):
+    """概念龙头: 总龙头 + 概念分组标签页 + 窗口内每日涨停/涨跌幅矩阵。"""
+    from app.services.concept_leader import (
+        ConceptLeaderService,
+        parse_concept_mappings,
+        parse_excluded_concepts,
+    )
+
+    try:
+        rules = parse_concept_mappings(mappings)
+        excluded = parse_excluded_concepts(exclude_concepts)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    svc = ConceptLeaderService(request.app.state.repo)
+    target_as_of = as_of or svc.latest_date()
+    if not target_as_of:
+        raise HTTPException(status_code=400, detail="无可用数据日期")
+    return svc.build(
+        target_as_of,
+        window_days=window_days,
+        leader_days=leader_days,
+        top_n=top_n,
+        mappings=rules,
+        excluded_concepts=excluded,
+        recent_days=recent_days,
+    )
+
+
 @router.get("/limit-pools")
 def limit_pools(request: Request, as_of: date | None = None):
     """涨跌停三池 (fuyao 专有): 涨停/跌停/炸板, item 按 symbol 分组的原始字段。

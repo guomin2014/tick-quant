@@ -1736,6 +1736,64 @@ export interface LimitLadderCompare {
   rows: LimitCompareRow[]
 }
 
+// ===== 概念龙头 =====
+export interface ConceptLeaderMappingRule {
+  /** 原同花顺每日涨停概念名 */
+  from: string
+  /** 映射后的分组名 */
+  to: string
+  /** 生效开始日 YYYY-MM-DD (空=不限) */
+  start_date?: string | null
+  /** 生效结束日 YYYY-MM-DD (空=不限) */
+  end_date?: string | null
+}
+
+export interface ConceptLeaderLimitCell {
+  /** 涨停类型, 如「一字|缩量」「T字|放量」「放量」 */
+  type: string
+  /** 涨停当天真实同花顺涨停概念 (不经过名称映射) */
+  concepts: string[]
+}
+
+/** 非涨停日为当日涨跌幅(小数); 涨停日为类型对象; 无数据为 null */
+export type ConceptLeaderCell = number | ConceptLeaderLimitCell | null
+
+export interface ConceptLeaderStock {
+  symbol: string
+  code: string
+  name: string
+  /** 统计窗口内涨停次数 */
+  limit_count: number
+  /** 统计窗口内最大连续涨停天数 */
+  max_streak: number
+  /** 5/10/20 日涨幅 (小数; 数据不足为 null) */
+  ret_5d: number | null
+  ret_10d: number | null
+  ret_20d: number | null
+  /** 与 trading_days 对齐的每日单元格 */
+  cells: ConceptLeaderCell[]
+}
+
+export interface ConceptLeaderTab {
+  key: string
+  kind: 'leader' | 'concept'
+  label: string
+  /** 窗口内出现天数 (总龙头 tab 为 null) */
+  appear_days: number | null
+  /** 最近连续 N 个交易日都出现 (N 由配置的 recent_days 决定, 默认 3) */
+  recent3: boolean
+  symbols: string[]
+}
+
+export interface ConceptLeaderResult {
+  as_of: string
+  window_start: string | null
+  trading_days: string[]
+  day_count: number
+  tabs: ConceptLeaderTab[]
+  stocks: Record<string, ConceptLeaderStock>
+}
+
 // ===== Backtest =====
 export interface BacktestResult {
   run_id: string
@@ -4458,6 +4516,30 @@ export const api = {
     return request<LimitLadderCompare>(
       `/api/screener/limit-ladder/compare${qs ? `?${qs}` : ''}`,
     )
+  },
+
+  conceptLeader: (params: {
+    asOf?: string
+    windowDays: number
+    recentDays: number
+    leaderDays: number
+    topN: number
+    mappings: ConceptLeaderMappingRule[]
+    excludedConcepts: string[]
+  }) => {
+    const qs = new URLSearchParams()
+    const intParam = (value: unknown, fallback: number) => {
+      const n = Number(value)
+      return Number.isFinite(n) ? String(Math.round(n)) : String(fallback)
+    }
+    if (params.asOf) qs.set('as_of', params.asOf)
+    qs.set('window_days', intParam(params.windowDays, 30))
+    qs.set('recent_days', intParam(params.recentDays, 3))
+    qs.set('leader_days', intParam(params.leaderDays, 5))
+    qs.set('top_n', intParam(params.topN, 10))
+    if (params.mappings.length) qs.set('mappings', JSON.stringify(params.mappings))
+    if (params.excludedConcepts.length) qs.set('exclude_concepts', JSON.stringify(params.excludedConcepts))
+    return request<ConceptLeaderResult>(`/api/screener/concept-leader?${qs.toString()}`)
   },
 
   backtestStatus: () => request<{ available: boolean }>('/api/backtest/status'),

@@ -20,6 +20,11 @@ import { SealedBadge } from '@/components/SealedBadge'
 import { useDialogBackdrop } from '@/lib/useDialogBackdrop'
 import { toast } from '@/components/Toast'
 import type { ExtColumnDisplayConfig } from '@/lib/watchlist-columns'
+import {
+  BOARD_FILTER_TABS,
+  matchBoardFilter as matchBoardFilterShared,
+  type BoardFilterKey,
+} from '@/lib/boardFilter'
 
 // ===== Ext 字段配置 =====
 
@@ -1185,32 +1190,14 @@ function statusTabs(direction: Direction) {
   return direction === 'down' ? STATUS_TABS_DOWN : STATUS_TABS_UP
 }
 
-const BOARD_TABS: { key: FilterKey; label: string }[] = [
-  { key: 'main', label: 'A主板' },
-  { key: 'chinext', label: '创业板' },
-  { key: 'star', label: '科创板' },
-  { key: 'bj', label: '北交所' },
-  { key: 'st', label: 'ST' },
-]
+const BOARD_TABS: { key: FilterKey; label: string }[] = BOARD_FILTER_TABS.map(t => ({
+  key: t.key,
+  label: t.label,
+}))
 
 /** 板块/ST 过滤: 仅依赖 symbol+name, 对比视图等轻量结构也可复用 */
 export function matchBoardFilter(symbol: string, name: string | null | undefined, key: FilterKey): boolean {
-  const s = symbol
-  const n = (name ?? '').toUpperCase()
-  switch (key) {
-    case 'main':
-      return !/^(300|301|688)/.test(s) && !/\.BJ$/.test(s) && !n.includes('ST')
-    case 'chinext':
-      return /^(300|301)/.test(s) && !n.includes('ST')
-    case 'star':
-      return /^688/.test(s) && !n.includes('ST')
-    case 'bj':
-      return /\.BJ$/.test(s) && !n.includes('ST')
-    case 'st':
-      return n.includes('ST')
-    default:
-      return true
-  }
+  return matchBoardFilterShared(symbol, name, key as BoardFilterKey)
 }
 
 export function matchFilter(stock: LimitLadderStock, key: FilterKey): boolean {

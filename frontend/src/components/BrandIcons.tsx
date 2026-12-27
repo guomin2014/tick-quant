@@ -101,6 +101,14 @@ export const IconConcept = make(
   </>,
 )
 
+/** 概念龙头 — 桂冠 / 龙头旗帜 */
+export const IconLeader = make(
+  <>
+    <path d="M3.5 18.5L5 7.5L9.5 12L12 5L14.5 12L19 7.5L20.5 18.5Z" />
+    <path d="M5 21H19" />
+  </>,
+)
+
 /** 行业分析 — 直角立柱大厦 (sector/行业) */
 export const IconIndustry = make(
   <>

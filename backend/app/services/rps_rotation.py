@@ -118,6 +118,11 @@ def _load_concept_map_df(repo, kind: str = "concept") -> tuple[pl.DataFrame, int
     members_seen: set[str] = set()
 
     for config in store.load_all():
+        # 维度归属是参考数据 (股票→所属概念/行业), 只取 snapshot 分类表;
+        # timeseries 是按日事件表 (如 ext_limit_up_concept 涨停题材标签),
+        # 其"概念"字段是事件属性而非成分归属, 混入会产生全是涨停股的伪板块。
+        if getattr(config, "mode", "snapshot") == "timeseries":
+            continue
         field = _dimension_field(config, kind)
         if not field:
             continue
