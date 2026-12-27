@@ -106,7 +106,11 @@ def _read_minute_activity(part: Path, symbols: list[str] | None) -> pl.DataFrame
 
 
 def daily_dir_for(minute_dir: Path) -> Path:
-    return minute_dir.parent / ("kline_etf_daily" if minute_dir.name == "kline_etf_minute" else "kline_daily")
+    daily_name = {
+        "kline_etf_minute": "kline_etf_daily",
+        "kline_index_minute": "kline_index_daily",
+    }.get(minute_dir.name, "kline_daily")
+    return minute_dir.parent / daily_name
 
 
 def daily_symbols(daily_dir: Path, date_str: str) -> set[str] | None:

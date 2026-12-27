@@ -633,6 +633,7 @@ def _compute_storage(data_dir: Path) -> dict:
         "etf_adj_factor": data_dir / "adj_factor_etf",
         "minute": data_dir / "kline_minute",
         "etf_minute": data_dir / "kline_etf_minute",
+        "index_minute": data_dir / "kline_index_minute",
         "adj_factor": data_dir / "adj_factor",
         "instruments": data_dir / "instruments",
         "ext_data": data_dir / "ext_data",

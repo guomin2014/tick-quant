@@ -1038,6 +1038,7 @@ def _refresh_single_view(repo: KlineRepository, name: str) -> None:
         "kline_etf_enriched": parquet_glob(d / "kline_etf_enriched"),
         "kline_etf_minute": parquet_glob(d / "kline_etf_minute"),
         "kline_minute": parquet_glob(d / "kline_minute"),
+        "kline_index_minute": parquet_glob(d / "kline_index_minute"),
         "adj_factor": parquet_glob(d / "adj_factor"),
         "adj_factor_etf": parquet_glob(d / "adj_factor_etf"),
         "instruments": parquet_glob(d / "instruments"),
@@ -1051,8 +1052,14 @@ def _refresh_single_view(repo: KlineRepository, name: str) -> None:
 
 
 def _resolve_minute_symbols(capset: CapabilitySet, repo=None) -> list[str]:
-    """分钟 K 另带自选 ETF，取数时按维表分流到独立存储。"""
-    return _resolve_universe(capset, repo, True)
+    """分钟 K 另带自选 ETF/指数，取数时按维表分流到独立存储。"""
+    symbols = _resolve_universe(capset, repo, True)
+    if repo is not None:
+        # _resolve_universe 为日K池剔除指数; 分钟K有独立 kline_index_minute 分区,
+        # 自选指数与 ETF 一样加回 (仅自选, 指数不在 instruments 股票维表内)。
+        index_set = repo.get_index_symbol_set()
+        symbols = sorted(set(symbols) | (set(get_pool("watchlist")) & index_set))
+    return symbols
 
 
 def _refresh_instruments_view(repo: KlineRepository) -> None:

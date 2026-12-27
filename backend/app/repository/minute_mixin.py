@@ -135,7 +135,8 @@ class MinuteQueryMixin:
             return None
 
     def _minute_dir_for(self, asset_type: str) -> Path:
-        return self.store.data_dir / ("kline_etf_minute" if asset_type == "etf" else "kline_minute")
+        name = {"etf": "kline_etf_minute", "index": "kline_index_minute"}.get(asset_type, "kline_minute")
+        return self.store.data_dir / name
 
     def _minute_glob_for(self, asset_type: str) -> str:
         return parquet_glob(self._minute_dir_for(asset_type))

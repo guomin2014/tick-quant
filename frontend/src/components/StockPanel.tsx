@@ -290,7 +290,6 @@ export function StockPanel({
       autoSyncRef.current = null
     },
   })
-  const isMinuteIndex = minuteHistory.data?.asset_type === 'index' || minuteLatest.data?.asset_type === 'index'
   const minuteSessions = useMemo(
     () => isMinutePeriod ? mergeMinuteSessions(minuteHistory.data?.sessions, minuteLatest.data, minuteDays, minuteAsOf) : [],
     [isMinutePeriod, minuteHistory.data?.sessions, minuteLatest.data, minuteAsOf, minuteDays],
@@ -302,14 +301,14 @@ export function StockPanel({
   // 源不可用且本地确实没有数据时才走「去配置数据源」引导; 有数据则正常渲染
   const minuteNoData = isMinutePeriod && !minuteLoading && minuteSessions.length === 0 && !minuteError
   useEffect(() => {
-    if (!symbol || !isMinutePeriod || !minuteUsable || minuteAsOf || isMinuteIndex || infoBarOnly || skipMinuteAutoSync) return
+    if (!symbol || !isMinutePeriod || !minuteUsable || minuteAsOf || infoBarOnly || skipMinuteAutoSync) return
     if (!minuteHistory.isSuccess || minuteHistory.isPlaceholderData || minuteLoading || localMinuteCount >= minuteQueryDays) return
     if (syncMinute.isPending) return
     const key = `${symbol}:${minuteQueryDays}`
     if (autoSyncRef.current === key || (autoSyncFailsRef.current.get(key) ?? 0) >= 2) return
     autoSyncRef.current = key
     syncMinute.mutate()
-  }, [symbol, isMinutePeriod, minuteUsable, minuteAsOf, isMinuteIndex, infoBarOnly, skipMinuteAutoSync, minuteHistory.isSuccess, minuteHistory.isPlaceholderData, minuteLoading, localMinuteCount, minuteQueryDays, syncMinute.isPending])
+  }, [symbol, isMinutePeriod, minuteUsable, minuteAsOf, infoBarOnly, skipMinuteAutoSync, minuteHistory.isSuccess, minuteHistory.isPlaceholderData, minuteLoading, localMinuteCount, minuteQueryDays, syncMinute.isPending])
 
   const resampledRows = useMemo<ResampledDailyRow[] | undefined>(() => {
     if (isMinutePeriod) {

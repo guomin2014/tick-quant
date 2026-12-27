@@ -923,26 +923,32 @@ def test_intraday_monitor_custom_failure_does_not_request_tickflow(monkeypatch):
     get_client_spy.assert_not_called()
 
 
-# ---------- 测试 20: sync_minute_single 拒绝指数 symbol (防污染 kline_minute) ----------
+# ---------- 测试 20: sync_minute_single 指数 symbol 落 kline_index_minute ----------
 
-def test_sync_minute_single_rejects_index_symbol():
-    """指数分钟K无本地存储, 落库会污染股票分钟表; 端点应显式 400 而非 500。"""
+def test_sync_minute_single_accepts_index_symbol(monkeypatch):
+    """指数分钟K落 kline_index_minute 独立分区, sync_minute_single 按 asset_type 分流。"""
     import asyncio
-
-    import pytest
-    from fastapi import HTTPException
 
     from app.api import kline as kline_api
 
     mock_repo = MagicMock()
     mock_repo.resolve_asset_type.return_value = "index"
+    capset = MagicMock()
     mock_request = MagicMock()
     mock_request.app.state.repo = mock_repo
+    mock_request.app.state.capabilities = capset
+    mock_request.app.state.quote_service = None
+    sync = MagicMock(return_value=480)
+    refresh = MagicMock()
+    monkeypatch.setattr(kline_api, "_minute_allowed", lambda _: True)
+    monkeypatch.setattr(kline_api.kline_sync, "sync_and_persist_minute", sync)
+    monkeypatch.setattr("app.jobs.daily_pipeline._refresh_single_view", refresh)
 
-    with pytest.raises(HTTPException) as exc_info:
-        asyncio.run(kline_api.sync_minute_single(mock_request, {"symbol": "000001.SH"}))
-    assert exc_info.value.status_code == 400
-    assert "指数" in str(exc_info.value.detail)
+    result = asyncio.run(kline_api.sync_minute_single(mock_request, {"symbol": "000001.SH"}))
+
+    assert result == {"status": "ok", "symbol": "000001.SH", "rows": 480}
+    assert sync.call_args.kwargs["asset_type"] == "index"
+    refresh.assert_called_once_with(mock_repo, "kline_index_minute")
 
 
 # ---------- 测试: prefer_local (自选分时 × 全量分钟健康) ----------

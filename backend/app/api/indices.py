@@ -140,22 +140,32 @@ def get_index_minute(
     now = time.monotonic()
     with _index_minute_cache_lock:
         hit = _index_minute_cache.get(cache_key)
+    source = "none"
     if hit is not None and now - hit[0] < _INDEX_MINUTE_CACHE_TTL:
         df = hit[1]
+        source = "live" if not df.is_empty() else "none"
     else:
-        df = kline_sync.fetch_minute_single(symbol, day, asset_type="index", capset=capset)
-        with _index_minute_cache_lock:
-            _index_minute_cache[cache_key] = (time.monotonic(), df)
-            while len(_index_minute_cache) > _INDEX_MINUTE_CACHE_MAX:
-                oldest = min(_index_minute_cache, key=lambda k: _index_minute_cache[k][0])
-                del _index_minute_cache[oldest]
-    source = "live" if not df.is_empty() else "none"
+        df = pl.DataFrame()
+        if day < today:
+            # 历史日期优先读本地 kline_index_minute 分区; 缺失再走实时拉取兜底。
+            local = repo.get_minute(symbol, day, asset_type="index")
+            if not local.is_empty():
+                df = local
+                source = "local"
+        if df.is_empty():
+            df = kline_sync.fetch_minute_single(symbol, day, asset_type="index", capset=capset)
+            source = "live" if not df.is_empty() else "none"
+            with _index_minute_cache_lock:
+                _index_minute_cache[cache_key] = (time.monotonic(), df)
+                while len(_index_minute_cache) > _INDEX_MINUTE_CACHE_MAX:
+                    oldest = min(_index_minute_cache, key=lambda k: _index_minute_cache[k][0])
+                    del _index_minute_cache[oldest]
     if df.is_empty() and day <= today:
-        # 指数无正式分钟分区: 分钟源拉空时回退快照累积临时分钟K
+        # 分钟源拉空时回退快照累积临时分钟K
         # (quote_service 按分钟聚合的指数实时快照, 与股票分时同一兜底语义)。
         # 总开关关闭时整体隐藏 (数据留盘, 重开即恢复)。
         try:
-            from app.services import preferences, snapshot_minutes
+            from app.services import snapshot_minutes
             if not preferences.get_minute_snapshot_enabled():
                 snap = pl.DataFrame()
             else:

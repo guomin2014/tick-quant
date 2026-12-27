@@ -172,7 +172,10 @@ class MinuteAudit:
             except (OSError, ValueError, pl.exceptions.PolarsError):
                 logger.warning("无法核对 %s 的分钟覆盖", day)
                 row = dict(date=day, level="unknown")
-            days.append(dict(asset_type="stock" if part.parent.parent.name == "kline_minute" else "etf", **row))
+            asset = {"kline_minute": "stock", "kline_etf_minute": "etf", "kline_index_minute": "index"}.get(
+                part.parent.parent.name, "stock",
+            )
+            days.append(dict(asset_type=asset, **row))
         returned = len(self.symbols.intersection(universe))
         partial = self.rejected > 0 or calendar_unknown or returned < len(universe) or not days or any(d["level"] != "full" for d in days)
         return dict(

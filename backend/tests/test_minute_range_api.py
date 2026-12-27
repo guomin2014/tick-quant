@@ -78,16 +78,32 @@ def test_minute_range_returns_latest_sessions_with_previous_closes(monkeypatch, 
     assert result["sessions"][0]["rows"][0]["close"] == (10.1 if as_of else 11.1)
 
 
-def test_minute_range_does_not_read_stock_store_for_index():
+def test_minute_range_reads_index_store_for_index(monkeypatch):
+    """指数分钟K落 kline_index_minute 独立分区, minute-range 按 asset_type=index 读取。"""
+    today = date(2026, 12, 27)
+    monkeypatch.setattr(kline_api, "cn_today", lambda: today)
     repo = MagicMock()
     repo.resolve_asset_type.return_value = "index"
     repo.get_instruments_asset.return_value = pl.DataFrame()
+    repo.get_minute_range.return_value = pl.DataFrame({
+        "symbol": ["000001.SH"] * 2,
+        "datetime": [datetime(2026, 12, 24, 9, 31), datetime(2026, 12, 24, 9, 32)],
+        "open": [3578.35, 3583.61],
+        "high": [3579.06, 3586.91],
+        "low": [3575.97, 3583.61],
+        "close": [3577.31, 3586.91],
+        "volume": [20066.0, 9771.0],
+        "amount": [2.0e10, 9.7e9],
+    })
 
     result = kline_api.get_minute_range(_request(repo), "000001.SH", 10)
 
     assert result["asset_type"] == "index"
-    assert result["sessions"] == []
-    repo.get_minute_range.assert_not_called()
+    assert result["source"] == "local"
+    assert [s["date"] for s in result["sessions"]] == ["2026-12-24"]
+    assert result["sessions"][0]["rows"][0]["close"] == 3577.31
+    repo.get_minute_range.assert_called_once()
+    assert repo.get_minute_range.call_args.kwargs["asset_type"] == "index"
 
 
 def test_sync_minute_single_uses_requested_days(monkeypatch):

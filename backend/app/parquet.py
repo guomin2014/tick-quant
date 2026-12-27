@@ -54,7 +54,7 @@ def partition_parquet_files(directory: Path, pattern: str = "*.parquet") -> list
 _PARQUET_TABLE_DIRS = frozenset({
     "kline_daily", "kline_etf_daily", "kline_index_daily",
     "kline_daily_enriched", "kline_etf_enriched", "kline_index_enriched",
-    "kline_minute", "kline_etf_minute",
+    "kline_minute", "kline_etf_minute", "kline_index_minute",
     "adj_factor", "adj_factor_etf",
     "instruments", "instruments_index", "instruments_etf", "instruments_ext",
     "kline_ext", "depth5",

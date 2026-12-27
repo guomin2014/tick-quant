@@ -59,6 +59,12 @@ class _DetailRepo:
     def resolve_asset_type(self, symbol: str) -> str:
         return "stock"
 
+    def get_etf_symbol_set(self) -> set:
+        return set()
+
+    def get_index_symbol_set(self) -> set:
+        return set()
+
     def get_instruments(self) -> pl.DataFrame:
         return pl.DataFrame(
             {
@@ -97,6 +103,9 @@ class _DetailRepo:
 class _IndexRepo:
     def get_index_instruments(self) -> pl.DataFrame:
         return pl.DataFrame({"symbol": ["000001.SH"], "name": ["上证指数"]})
+
+    def get_minute(self, symbol, trade_date, asset_type="stock") -> pl.DataFrame:
+        return pl.DataFrame()
 
 
 def _client(repo, capset: CapabilitySet | None = None) -> TestClient:

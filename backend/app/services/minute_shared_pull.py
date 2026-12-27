@@ -53,7 +53,7 @@ def pull(repo, symbols: list[str], *, asset_type: str, start: datetime, end: dat
          batch_size: int, rpm: int, raw_basis: bool, on_updated=None) -> pl.DataFrame:
     root = Path(repo.store.data_dir)
     source = kline_sync.minute_source_stamp()
-    folder = root / ("kline_etf_minute" if asset_type == "etf" else "kline_minute")
+    folder = root / kline_sync.minute_table_for(asset_type)
     partition = folder / f"date={start.date()}"
     local_version = tuple((p.name, p.stat().st_mtime_ns, p.stat().st_size)
                           for p in sorted(partition.glob("*.parquet")))

@@ -88,15 +88,14 @@ export function StockMultiDayIntradayChart({
 
   const loading = sessions.length === 0 && (history.isLoading || latest.isLoading)
   const queryError = sessions.length === 0 ? history.error ?? latest.error : null
-  const isIndex = history.data?.asset_type === 'index' || latest.data?.asset_type === 'index'
-  const canSync = !asOf && !isIndex && minuteUsable
+  const canSync = !asOf && minuteUsable
   const syncing = canSync && syncMinute.isPending
   const hasLocalHistory = history.isSuccess && !history.isPlaceholderData
   // 缺口只按本地落库的历史 session 数计算: 当日实时 (latest, 盘中不落盘) 只合并进
   // sessions 供绘图, 若参与计数会把缺口撑成 0, 提示条与自动补齐将永不触发 (issue #305)
   const localSessionCount = history.data?.sessions?.length ?? 0
   const missingDays = Math.max(0, days - (asOf ? sessions.length : localSessionCount))
-  const showCoverage = hasLocalHistory && sessions.length > 0 && missingDays > 0 && !isIndex
+  const showCoverage = hasLocalHistory && sessions.length > 0 && missingDays > 0
 
   const partialDates = history.isPlaceholderData ? [] : (history.data?.sessions ?? [])
     .filter(session => session.partial && sessions.some(s => s.date === session.date))
@@ -158,7 +157,7 @@ export function StockMultiDayIntradayChart({
           </>
         ) : (
           <>
-            <span className="text-muted">{isIndex ? '指数暂无分钟数据' : '本地暂无可展示的分钟数据'}</span>
+            <span className="text-muted">本地暂无可展示的分钟数据</span>
             {canSync && (
               <button
                 type="button"

@@ -76,6 +76,7 @@ EXPECTED_OPEN_ENDPOINTS: set[str] = {
     "GET /api/regime/states",
     "GET /api/screener/cached",
     "GET /api/screener/limit-ladder",
+    "GET /api/screener/limit-ladder/compare",
     "GET /api/screener/market-snapshot",
     "POST /api/screener/run",
     "POST /api/screener/run_all",

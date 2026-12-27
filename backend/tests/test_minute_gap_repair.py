@@ -98,12 +98,13 @@ def test_manual_minute_range_runs_the_market_pool_for_the_requested_dates(repair
     job_id = response.json()["job_id"]
     wait_for(lambda: env.store.get(job_id)["status"] == "succeeded")
     args, kwargs = env.sync.call_args
-    assert args[0] == ["510300.SH", "600000.SH", "600519.SH"]
+    # 自选里的指数 (000001.SH) 不再剔除: 指数分钟K落独立 kline_index_minute 分区
+    assert args[0] == ["000001.SH", "510300.SH", "600000.SH", "600519.SH"]
     assert kwargs["date_range"] == (date(2026, 10, 19), date(2026, 10, 20))
     assert kwargs["pull_scope"] == "full"   # 默认重拉模式
     env.pool.assert_called_once_with("watchlist")
     job = env.store.get(job_id)
-    assert job["result"] == {"minute_rows": 480, "universe_size": 3}
+    assert job["result"] == {"minute_rows": 480, "universe_size": 4}
     assert "2026-10-19 至 2026-10-20 分钟 K 拉取完成" in job["log"][-1]["msg"]
 
 

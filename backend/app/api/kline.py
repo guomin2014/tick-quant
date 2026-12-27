@@ -957,17 +957,21 @@ def get_minute_batch(request: Request, body: dict):
             if recent_date is not None:
                 trade_date = recent_date
 
-    # Step 1: 本地优先 — 一次 scan 读全部 symbol 当日分钟K (股票 / ETF 分钟数据分开存储)
+    # Step 1: 本地优先 — 一次 scan 读全部 symbol 当日分钟K (股票 / ETF / 指数分开存储)
     etf_set = repo.get_etf_symbol_set()
-    stock_syms = [s for s in symbols if s not in etf_set]
+    index_set = repo.get_index_symbol_set()
+    stock_syms = [s for s in symbols if s not in etf_set and s not in index_set]
     etf_syms = [s for s in symbols if s in etf_set]
+    index_syms = [s for s in symbols if s in index_set]
     df_local = repo.get_minute_batch(stock_syms, trade_date)
-    if etf_syms:
-        df_etf = repo.get_minute_batch(etf_syms, trade_date, asset_type="etf")
+    for asset, group in (("etf", etf_syms), ("index", index_syms)):
+        if not group:
+            continue
+        df_part = repo.get_minute_batch(group, trade_date, asset_type=asset)
         if df_local.is_empty():
-            df_local = df_etf
-        elif not df_etf.is_empty():
-            df_local = pl.concat([df_local, df_etf], how="diagonal_relaxed")
+            df_local = df_part
+        elif not df_part.is_empty():
+            df_local = pl.concat([df_local, df_part], how="diagonal_relaxed")
 
     # 期望条数 (盘中按当前时刻估算, 盘后 240)
     now = cn_now()
@@ -1034,16 +1038,16 @@ def get_minute_batch(request: Request, body: dict):
         # 永远不会回看洞 → 不压制, 由端点全天拉取并落盘修复。
         # ETF 不在服务 universe 内, 两类均维持补拉。
         for sym in stale_last:
-            if sym not in etf_set:
+            if sym in etf_set or sym in index_set:
                 sub = local_parts.get(sym)
                 if sub is not None and not sub.is_empty():
                     result[sym] = sub
-        stale_last = {s: t for s, t in stale_last.items() if s in etf_set}
+        stale_last = {s: t for s, t in stale_last.items() if s in etf_set or s in index_set}
 
     # Step 2: 补拉并落盘 (取到即写, upsert 语义; 下一轮命中本地, 请求量骤降)。
     # 落盘失败只降级 (log 后继续返回本轮数据), 不影响响应 —— 持久化是优化而非正确性前提。
-    # 契约: 本端点只接受 stock/ETF (指数分钟K走 /api/index/minute 独立路径),
-    # 按 asset_type 拆分调用 (自定义源 / TickFlow 路由均依赖 asset_type 正确传递)。
+    # 契约: 本端点接受 stock/ETF/指数, 按 asset_type 拆分调用
+    # (自定义源 / TickFlow 路由与落盘目录均依赖 asset_type 正确传递)。
     day_start = datetime(trade_date.year, trade_date.month, trade_date.day, 9, 25, 0)
     session_end = datetime(trade_date.year, trade_date.month, trade_date.day, 15, 5, 0)
     from app.data_providers.rate_limits import resolve_limit
@@ -1080,15 +1084,17 @@ def get_minute_batch(request: Request, body: dict):
         for part in df_live.partition_by("symbol", maintain_order=True):
             live_map[part["symbol"][0]] = part.sort("datetime")
 
-    _pull("stock", [s for s in full_pull if s not in etf_set], day_start)
+    _pull("stock", [s for s in full_pull if s not in etf_set and s not in index_set], day_start)
     _pull("etf", [s for s in full_pull if s in etf_set], day_start)
+    _pull("index", [s for s in full_pull if s in index_set], day_start)
     if stale_last:
         # 增量公共起点 = 最旧的最后一根本身: 最后一根是形成中的动态K (分钟内
         # 收盘/量/额持续变化), 必须重拉并以定版值覆盖; 重叠由 upsert/合并去重吸收
         inc_start = min(stale_last.values())
         if inc_start < session_end:
-            _pull("stock", [s for s in stale_last if s not in etf_set], inc_start)
+            _pull("stock", [s for s in stale_last if s not in etf_set and s not in index_set], inc_start)
             _pull("etf", [s for s in stale_last if s in etf_set], inc_start)
+            _pull("index", [s for s in stale_last if s in index_set], inc_start)
 
     # 合并: 有增量/回填的 symbol = 本地 + 拉取 upsert; 仅拉到的 (missing) 直接进结果
     # 补拉落空兜底 (truncated): 本地已有部分K但本轮补拉失败/为空 (上游断网窗口) 时,
@@ -1173,14 +1179,6 @@ def get_minute_range(
         "requested_days": days,
     }
 
-    # 指数分钟 K 不落本地仓库, 最新分时仍由 /api/index/minute 实时读取。
-    if asset_type == "index":
-        return _gzip_payload(
-            request,
-            {**base_response, "sessions": [], "source": "none"},
-            pref_key="minute_batch_compress",
-        )
-
     today = cn_today()
     end = min(as_of, today) if as_of else today
     start = end - timedelta(days=days * 3 + 20)
@@ -1205,7 +1203,9 @@ def get_minute_range(
         if column in minute.columns
     ]
     sessions = []
-    daily_dir = repo.store.data_dir / ("kline_etf_daily" if asset_type == "etf" else "kline_daily")
+    daily_dir = repo.store.data_dir / {
+        "etf": "kline_etf_daily", "index": "kline_index_daily",
+    }.get(asset_type, "kline_daily")
     for trade_date in trade_dates:
         day = minute.filter(pl.col("_trade_date") == trade_date).sort("datetime")
         partial = trade_date < today and minute_gaps.partial_session_coverage(day, daily_dir, trade_date) is not None
@@ -1643,9 +1643,9 @@ async def trigger_minute_sync(
                         all_symbols.update(inst["symbol"].to_list())
                     except Exception:  # noqa: BLE001
                         pass
-                # 剔除指数 symbol: 指数分钟K无本地存储, 落库会污染 kline_minute
-                index_set = repo.get_index_symbol_set()
-                universe = sorted(s for s in all_symbols if s not in index_set)
+                # 指数分钟K落独立 kline_index_minute 分区 (sync_and_persist_minute 按维表分流),
+                # 自选里的指数随全市场分钟同步一起补齐, 不再剔除。
+                universe = sorted(all_symbols)
             range_label = f"{date_range[0]} 至 {date_range[1]}" if date_range is not None else ""
             if date_range is not None and not universe:
                 raise ValueError("分钟 K 标的池为空，请先同步标的列表")
@@ -1808,11 +1808,7 @@ async def sync_minute_single(request: Request, body: dict):
     repo = request.app.state.repo
     capset = request.app.state.capabilities
 
-    # 指数分钟K无本地存储, 落库会污染股票分钟表 kline_minute;
-    # 指数分钟数据走 /api/index/minute 实时读取, 此端点显式拒绝。
     asset_type = repo.resolve_asset_type(symbol)
-    if asset_type == "index":
-        raise HTTPException(status_code=400, detail="指数分钟K不支持落库同步 (指数分钟数据走 /api/index/minute 实时读取)")
 
     if not _minute_allowed(capset):
         raise HTTPException(status_code=403, detail="需要 Pro+ 权限")
@@ -1828,7 +1824,7 @@ async def sync_minute_single(request: Request, body: dict):
 
     # 刷新视图
     from app.jobs.daily_pipeline import _refresh_single_view
-    _refresh_single_view(repo, "kline_etf_minute" if asset_type == "etf" else "kline_minute")
+    _refresh_single_view(repo, kline_sync.minute_table_for(asset_type))
 
     return {"status": "ok", "symbol": symbol, "rows": written}
 

@@ -889,6 +889,11 @@ def sync_adj_factor(symbols: list[str], repo: KlineRepository,
 
 # ===== 分钟 K 同步 =====
 
+def minute_table_for(asset_type: str) -> str:
+    """asset_type → 分钟K分区目录/视图名。指数与股票/ETF 一样落独立分区。"""
+    return {"etf": "kline_etf_minute", "index": "kline_index_minute"}.get(asset_type, "kline_minute")
+
+
 def _merge_minute_partition(existing: pl.DataFrame, incoming: pl.DataFrame) -> pl.DataFrame:
     """复用分区的排序，只对新增分钟排序。同键仍取最后一行。"""
     keys = MINUTE_KEYS
@@ -1614,7 +1619,7 @@ def _as_beijing(d: datetime) -> datetime:
 def _latest_minute_datetime(repo: KlineRepository, asset_type: AssetType = "stock") -> datetime | None:
     """本地分钟 K 数据的最新时间 (北京时区)。"""
     try:
-        table = "kline_etf_minute" if asset_type == "etf" else "kline_minute"
+        table = minute_table_for(asset_type)
         res = repo.execute_one(f"SELECT max(datetime) FROM {table}")
         if res and res[0]:
             d = res[0]
@@ -1629,7 +1634,7 @@ def _latest_minute_datetime(repo: KlineRepository, asset_type: AssetType = "stoc
 def _earliest_minute_datetime(repo: KlineRepository, asset_type: AssetType = "stock") -> datetime | None:
     """本地分钟 K 数据的最早时间 (北京时区, 用于向前扩展的起点)。"""
     try:
-        table = "kline_etf_minute" if asset_type == "etf" else "kline_minute"
+        table = minute_table_for(asset_type)
         res = repo.execute_one(f"SELECT min(datetime) FROM {table}")
         if res and res[0]:
             d = res[0]
@@ -1703,7 +1708,7 @@ def _pull_scope_symbols(
     from app.services import minute_gaps
 
     data_dir = repo.store.data_dir
-    minute_dir = data_dir / ("kline_etf_minute" if asset_type == "etf" else "kline_minute")
+    minute_dir = data_dir / minute_table_for(asset_type)
     daily_dir = minute_gaps.daily_dir_for(minute_dir)
     d1 = (start_time.astimezone(CN_TZ) if start_time.tzinfo else start_time).date()
     d2 = (end_time.astimezone(CN_TZ) if end_time.tzinfo else end_time).date()
@@ -1764,11 +1769,13 @@ def sync_and_persist_minute(
         raise WorkBusyError("分钟数据源配置已变化，请重新补齐")
     if asset_type is None:
         etf_set = repo.get_etf_symbol_set()
-        etf_symbols = [symbol for symbol in symbols if symbol in etf_set]
-        if etf_symbols:
-            stock_symbols = [symbol for symbol in symbols if symbol not in etf_set]
+        index_set = repo.get_index_symbol_set()
+        groups: dict[str, list[str]] = {"stock": [], "etf": [], "index": []}
+        for symbol in symbols:
+            groups["etf" if symbol in etf_set else "index" if symbol in index_set else "stock"].append(symbol)
+        if any(groups.values()):
             written = 0
-            for asset, group in (("stock", stock_symbols), ("etf", etf_symbols)):
+            for asset, group in groups.items():
                 if group:
                     written += sync_and_persist_minute(
                         group, repo, capset, days=days, on_chunk_done=on_chunk_done,
@@ -1779,10 +1786,10 @@ def sync_and_persist_minute(
                     )
             return written
         asset_type = "stock"
-    if asset_type not in {"stock", "etf"}:
-        raise ValueError("分钟落库同步仅支持股票和 ETF")
+    if asset_type not in {"stock", "etf", "index"}:
+        raise ValueError("分钟落库同步仅支持股票、ETF 和指数")
 
-    minute_table = "kline_etf_minute" if asset_type == "etf" else "kline_minute"
+    minute_table = minute_table_for(asset_type)
     minute_dir = repo.store.data_dir / minute_table
     if audit is not None:
         audit.folders.add(minute_dir)

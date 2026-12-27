@@ -37,6 +37,7 @@ class DataStore:
             "kline_etf_enriched",
             "kline_etf_minute",
             "kline_minute",
+            "kline_index_minute",
             "adj_factor",
             "adj_factor_etf",
             "financials",
@@ -98,7 +99,8 @@ class DataStore:
             name: parquet_glob(self.data_dir / name)
             for name in (
                 "kline_daily", "kline_index_daily", "kline_index_enriched", "kline_etf_daily",
-                "kline_etf_enriched", "kline_etf_minute", "kline_minute", "adj_factor",
+                "kline_etf_enriched", "kline_etf_minute", "kline_minute", "kline_index_minute",
+                "adj_factor",
                 "adj_factor_etf", "instruments", "instruments_index", "instruments_etf",
                 "instruments_ext", "kline_ext", "depth5",
             )
@@ -176,6 +178,12 @@ class DataStore:
                 SELECT symbol, datetime, open, high, low, close, volume, amount,
                        'etf' AS asset_type, 'tickflow' AS source
                 FROM kline_etf_minute
+            """)
+        if self._has_parquet("kline_index_minute"):
+            minute_parts.append("""
+                SELECT symbol, datetime, open, high, low, close, volume, amount,
+                       'index' AS asset_type, 'tickflow' AS source
+                FROM kline_index_minute
             """)
 
         if self._has_parquet("instruments"):
