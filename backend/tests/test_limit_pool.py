@@ -104,9 +104,10 @@ def test_get_limit_pool_ok_and_caches_history(tmp_path, monkeypatch):
     assert "600000.SH" in payload["up"]
     assert "000001.SZ" in payload["down"]
 
-    # 历史日落盘缓存; 二次调用不再触发 provider
-    cache = tmp_path / "limit_pool" / f"date={day.isoformat()}.json"
-    assert cache.exists()
+    # 历史日按池独立落盘缓存; 二次调用不再触发 provider
+    for kind in ("up", "down", "break"):
+        cache = tmp_path / "limit_pool" / kind / f"date={day.isoformat()}.json"
+        assert cache.exists()
     monkeypatch.setattr(limit_pool, "_provider", lambda: None)
     cached = limit_pool.get_limit_pool(tmp_path, day)
     assert cached["state"] == "ok"

@@ -57,8 +57,10 @@ import { RegimeConfigCard } from '@/components/data/RegimeConfigCard'
 import { MainlineConfigCard } from '@/components/data/MainlineConfigCard'
 import { DepthConfigContent } from '@/components/data/DepthConfigCard'
 import { DragonTigerPanel } from '@/components/data/DragonTigerPanel'
+import { LimitPoolPanel } from '@/components/data/LimitPoolPanel'
 import { PipelineScopeConfig } from '@/components/data/PipelineScopeConfig'
-import { PageSettingsModal, getCardVisibility, getCardOrder, cardGroupOf, DATA_CARD_GROUPS, type CardKey } from '@/components/data/PageSettingsModal'
+import { PageSettingsModal, getCardVisibility, getCardOrder, cardGroupOf, extCardKey, isExtCardKey, extCardId, DATA_CARD_GROUPS, type CardKey } from '@/components/data/PageSettingsModal'
+import { storage as uiStorage } from '@/lib/storage'
 import { QuoteConfigCard } from '@/components/data/QuoteConfigCard'
 import { EnrichedSchemaModal } from '@/components/data/SchemaModal'
 import { Skeleton } from '@/components/data/Skeleton'
@@ -299,6 +301,13 @@ export function Data() {
     return () => window.removeEventListener('data-card-visible-change', handler)
   }, [])
   const cardVisible = getCardVisibility(mergedCaps)
+  // 扩展数据卡 (ext:<id>) 的显隐也走同一 localStorage, 默认显示
+  const visibleOverride = uiStorage.dataCardVisible.get({})
+  const cardVisibleMap: Record<string, boolean> = { ...cardVisible }
+  for (const [k, v] of Object.entries(visibleOverride)) {
+    if (isExtCardKey(k)) cardVisibleMap[k] = v ?? true
+  }
+  const extById = new Map((extConfigs.data?.items ?? []).map(e => [e.id, e]))
   // 引用 cardVisibleTick 触发重渲染(避免 lint 警告)
   void cardVisibleTick
 
@@ -442,7 +451,20 @@ export function Data() {
     st ? `完整 ${st.full_days ?? 0} 日 · 部分 ${st.partial_days ?? 0} 日 · 待核实 ${st.unknown_days ?? st.trading_days} 日` : undefined
 
   // 按卡片 key 渲染对应的 StatCard (分组由 PAGE 渲染层控制, 顺序由 getCardOrder 控制)
-  const renderStatCard = (k: CardKey): React.ReactNode => {
+  // key 为 `ext:<id>` 时渲染扩展数据卡
+  const renderStatCard = (k: string): React.ReactNode => {
+    if (isExtCardKey(k)) {
+      const ext = extById.get(extCardId(k))
+      if (!ext) return null
+      return (
+        <ExtDataStatCard
+          config={ext}
+          onDelete={() => deleteExt.mutate(ext.id)}
+          deleting={deleteExt.isPending}
+          onEdit={() => setEditingExt(ext)}
+        />
+      )
+    }
     const prog = (card: string) => ({
       active: activeCard === card,
       done: doneStages.has(card as CardKey),
@@ -690,6 +712,39 @@ export function Data() {
             subLabel="全榜 · 机构 · 游资"
             onSettings={hasData ? () => setOpenSettings(v => v === 'dragon_tiger' ? null : 'dragon_tiger') : undefined}
             settingsOpen={openSettings === 'dragon_tiger'}
+          />
+        )
+      case 'limit_up_pool':
+        return (
+          <StatCard
+            title="涨停股池" hint="fuyao 涨停池 · 按日独立缓存"
+            stats={s?.limit_up_pool} loading={isLoading}
+            tierKey="limit_up_pool" capLimits={mergedCaps}
+            subLabel="封单额 · 涨停原因 · 连板数"
+            onSettings={hasData ? () => setOpenSettings(v => v === 'limit_pool' ? null : 'limit_pool') : undefined}
+            settingsOpen={openSettings === 'limit_pool'}
+          />
+        )
+      case 'limit_down_pool':
+        return (
+          <StatCard
+            title="跌停股池" hint="fuyao 跌停池 · 按日独立缓存"
+            stats={s?.limit_down_pool} loading={isLoading}
+            tierKey="limit_down_pool" capLimits={mergedCaps}
+            subLabel="首末跌停时间"
+            onSettings={hasData ? () => setOpenSettings(v => v === 'limit_pool' ? null : 'limit_pool') : undefined}
+            settingsOpen={openSettings === 'limit_pool'}
+          />
+        )
+      case 'limit_break_pool':
+        return (
+          <StatCard
+            title="炸板股池" hint="fuyao 炸板池 · 按日独立缓存"
+            stats={s?.limit_break_pool} loading={isLoading}
+            tierKey="limit_break_pool" capLimits={mergedCaps}
+            subLabel="开板次数 · 回封时间"
+            onSettings={hasData ? () => setOpenSettings(v => v === 'limit_pool' ? null : 'limit_pool') : undefined}
+            settingsOpen={openSettings === 'limit_pool'}
           />
         )
       default:
@@ -1059,19 +1114,18 @@ export function Data() {
           </div>
           <div className="mt-3 space-y-6">
             {DATA_CARD_GROUPS.map((group) => {
-              const keys = getCardOrder().filter(k => cardGroupOf(k) === group.key && cardVisible[k])
-              const extCards = group.key === 'ext'
-                ? (extConfigs.data?.items ?? []).map((ext) => (
-                    <ExtDataStatCard
-                      key={ext.id}
-                      config={ext}
-                      onDelete={() => deleteExt.mutate(ext.id)}
-                      deleting={deleteExt.isPending}
-                      onEdit={() => setEditingExt(ext)}
-                    />
-                  ))
-                : null
-              if (!keys.length && !extCards?.length) return null
+              // 扩展数据卡 (ext:<id>) 与内置卡共用同一排序; 新配置追加到扩展组末尾
+              const savedKeys = getCardOrder().filter(k => cardGroupOf(k) === group.key)
+              const keys = group.key === 'ext'
+                ? [
+                    ...savedKeys.filter(k => !isExtCardKey(k) || extById.has(extCardId(k))),
+                    ...(extConfigs.data?.items ?? [])
+                      .map(e => extCardKey(e.id))
+                      .filter(k => !savedKeys.includes(k)),
+                  ]
+                : savedKeys
+              const visibleKeys = keys.filter(k => cardVisibleMap[k] ?? true)
+              if (!visibleKeys.length) return null
               return (
                 <div key={group.key}>
                   <div className="flex items-center gap-3">
@@ -1079,10 +1133,9 @@ export function Data() {
                     <div className="h-px flex-1 bg-border/60" />
                   </div>
                   <div className="mt-3 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-4 items-stretch">
-                    {keys.map((k) => (
+                    {visibleKeys.map((k) => (
                       <Fragment key={k}>{renderStatCard(k)}</Fragment>
                     ))}
-                    {extCards}
                   </div>
                 </div>
               )
@@ -1242,6 +1295,11 @@ export function Data() {
             <DragonTigerPanel />
           </SettingsModal>
         )}
+        {openSettings === 'limit_pool' && (
+          <SettingsModal title="涨跌停股池 · 数据拉取" onClose={() => setOpenSettings(null)}>
+            <LimitPoolPanel />
+          </SettingsModal>
+        )}
       </AnimatePresence>
 
       <AnimatePresence>
@@ -1255,7 +1313,7 @@ export function Data() {
       <AnimatePresence>
         {openSettings === 'page-settings' && (
           <SettingsModal title="页面设置 · 数据画像卡片" onClose={() => setOpenSettings(null)}>
-            <PageSettingsModal caps={mergedCaps} />
+            <PageSettingsModal caps={mergedCaps} extItems={extConfigs.data?.items ?? []} />
           </SettingsModal>
         )}
       </AnimatePresence>

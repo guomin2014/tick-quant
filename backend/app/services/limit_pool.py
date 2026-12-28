@@ -9,9 +9,11 @@ fuyao 未配置时返回 source_unavailable 状态, 调用方降级为无池数�
   limit_up_time/continue_day_cnt/limit_up_reason; 跌停池只有首末跌停时间;
   炸板池带 open_times/first_seal_time/last_seal_time)
 - limit-up-ladder 无入参, 返回近 30 交易日连板矩阵
-- 历史池数据不可变 → 按日落 JSON 缓存 (data/limit_pool/date=YYYY-MM-DD.json);
-  当日不缓存 (seal_money/open_times 盘中滚动, 以现拉为准)
-- 显式非交易日返回 code=1002 → 回退上一交易日并标记 state=fallback_prev
+- 三池独立存储: limit_pool/{up|down|break}/date=YYYY-MM-DD.json, 各池
+  独立拉取/独立缓存/独立失败隔离 (单池失败不影响其余两池);
+  历史数据不可变 → 按日落盘; 当日不缓存 (seal_money/open_times 盘中
+  滚动, 以现拉为准); 旧版合并文件 limit_pool/date=*.json 读时兼容
+- 显式非交易日返回 code=1002 → 该池回退上一交易日并标记 state=fallback_prev
 
 池数据只做叠加层: 不覆盖 signal_limit_up / consecutive_limit_ups 等
 本地计算列, 仅补充封单判定 (depth5 缺失时) 与展示字段。
@@ -78,7 +80,12 @@ def _pool_map(data: dict) -> dict[str, dict]:
     return out
 
 
-def _cache_path(data_dir: Path, d: date_cls) -> Path:
+def _pool_cache_path(data_dir: Path, kind: str, d: date_cls) -> Path:
+    return data_dir / _POOL_DIR / kind / f"date={d.isoformat()}.json"
+
+
+def _legacy_cache_path(data_dir: Path, d: date_cls) -> Path:
+    """旧版三池合并文件 (limit_pool/date=*.json), 仅作读兼容。"""
     return data_dir / _POOL_DIR / f"date={d.isoformat()}.json"
 
 
@@ -100,18 +107,96 @@ def _store_json(path: Path, payload: dict) -> None:
     tmp.replace(path)
 
 
-def _fetch_pools(provider, iso: str | None) -> dict:
-    """三池取齐。任一池失败抛 FuyaoError (整日失败, 不留半套缓存)。"""
-    return {
-        kind: getattr(provider, f"limit_{kind}_pool")(iso)
-        for kind in _POOLS
-    }
+def _load_pool_cache(data_dir: Path, kind: str, d: date_cls) -> dict | None:
+    """读单池按日缓存。新布局 {state, trade_date, items:{symbol:item}} 优先;
+    旧合并文件命中时提取对应池切片, 语义等价。"""
+    cached = _load_json(_pool_cache_path(data_dir, kind, d))
+    if isinstance(cached, dict) and isinstance(cached.get("items"), dict):
+        return cached
+    legacy = _load_json(_legacy_cache_path(data_dir, d))
+    if isinstance(legacy, dict) and legacy.get("state") in ("ok", "fallback_prev"):
+        items = legacy.get(kind)
+        return {
+            "state": legacy.get("state"),
+            "requested_date": legacy.get("requested_date"),
+            "trade_date": legacy.get("trade_date"),
+            "items": items if isinstance(items, dict) else {},
+        }
+    return None
+
+
+def _get_pool(
+    data_dir: Path, provider_fn, kind: str, trade_date: date_cls | None, today: date_cls
+) -> tuple[dict, dict]:
+    """取单池数据 → (items_map, meta)。meta.state:
+    ok | fallback_prev | no_data | source_unavailable。
+    provider_fn 为惰性 provider 工厂: 缓存命中时不触发插件注册表加载。"""
+    explicit = trade_date.isoformat() if trade_date is not None else None
+
+    # 历史日缓存优先 (纯本地, 不触发插件注册表加载)
+    if trade_date is not None and trade_date < today:
+        cached = _load_pool_cache(data_dir, kind, trade_date)
+        if cached is not None:
+            return cached["items"], {
+                "state": cached.get("state") or "ok",
+                "requested_date": cached.get("requested_date") or explicit,
+                "trade_date": cached.get("trade_date") or explicit,
+            }
+
+    provider = provider_fn()
+    if provider is None:
+        return {}, {"state": "source_unavailable"}
+
+    from app.plugins.fuyao.client import FuyaoError
+
+    def _fetch(iso: str | None) -> dict | None:
+        return _pool_map(getattr(provider, f"limit_{kind}_pool")(iso))
+
+    try:
+        items = _fetch(explicit)
+        meta = {"state": "ok", "requested_date": explicit, "trade_date": explicit}
+        if trade_date is not None and trade_date < today:
+            with contextlib.suppress(OSError):
+                _store_json(_pool_cache_path(data_dir, kind, trade_date), {**meta, "items": items})
+        return items, meta
+    except FuyaoError as e:
+        # 显式日期失败 (当日未发布 / 边界日) → 回退上一交易日一次
+        if trade_date is not None:
+            prev = _prev_trading_day(data_dir, trade_date)
+            if prev is not None:
+                prev_cached = _load_pool_cache(data_dir, kind, prev)
+                if prev_cached is None:
+                    try:
+                        prev_items = _fetch(prev.isoformat())
+                    except FuyaoError:
+                        prev_items = None
+                    if prev_items is not None:
+                        prev_meta = {
+                            "state": "ok",
+                            "requested_date": prev.isoformat(),
+                            "trade_date": prev.isoformat(),
+                        }
+                        with contextlib.suppress(OSError):
+                            _store_json(
+                                _pool_cache_path(data_dir, kind, prev),
+                                {**prev_meta, "items": prev_items},
+                            )
+                        prev_cached = {**prev_meta, "items": prev_items}
+                if prev_cached is not None:
+                    return prev_cached["items"], {
+                        "state": "fallback_prev",
+                        "requested_date": explicit,
+                        "trade_date": prev_cached.get("trade_date") or prev.isoformat(),
+                    }
+        logger.warning("涨跌停池 %s 拉取失败: %s", kind, e)
+        return {}, {"state": "no_data", "message": str(e)}
 
 
 def get_limit_pool(data_dir: Path, target: date_cls | None = None) -> dict:
     """取涨跌停三池 (up/down/break)。返回给调用方的统一容器。
 
-    state: ok | fallback_prev | source_unavailable | no_data
+    state: ok | fallback_prev | partial | no_data | source_unavailable
+    (partial = 部分池成功部分池失败; pool_states 给出各池明细)
     up/down/break 均为 {symbol: item原始字段} 字典。
     """
     if target is None:
@@ -119,64 +204,60 @@ def get_limit_pool(data_dir: Path, target: date_cls | None = None) -> dict:
         target = max(days) if days else None
     trade_date = resolve_trade_date(data_dir, target)
     today = cn_today()
+    explicit = trade_date.isoformat() if trade_date is not None else None
 
-    # 历史日缓存优先 (纯本地, 不触发插件注册表加载)
-    if trade_date is not None and trade_date < today:
-        cached = _load_json(_cache_path(data_dir, trade_date))
-        if cached is not None:
-            return cached
+    provider_cache: dict[str, object] = {}
 
-    provider = _provider()
-    if provider is None:
+    def _lazy_provider():
+        if "p" not in provider_cache:
+            provider_cache["p"] = _provider()
+        return provider_cache["p"]
+
+    per = {
+        kind: _get_pool(data_dir, _lazy_provider, kind, trade_date, today)
+        for kind in _POOLS
+    }
+    states = {kind: meta["state"] for kind, (_, meta) in per.items()}
+
+    if all(s == "source_unavailable" for s in states.values()):
         return {"state": "source_unavailable"}
 
-    from app.plugins.fuyao.client import FuyaoError
+    data_states = {"ok", "fallback_prev"}
+    if not any(s in data_states for s in states.values()):
+        msg = next(
+            (meta.get("message") for _, meta in per.values() if meta.get("message")),
+            None,
+        )
+        out = {"state": "no_data"}
+        if msg:
+            out["message"] = msg
+        return out
 
-    explicit = trade_date.isoformat() if trade_date is not None else None
-    try:
-        raw = _fetch_pools(provider, explicit)
-        payload = {
-            "state": "ok",
-            "requested_date": explicit,
-            # 池接口无 trade_date 字段; 显式日期即实际日期 (非交易日会 1002 走回退)
-            "trade_date": explicit,
-            "up": _pool_map(raw["up"]),
-            "down": _pool_map(raw["down"]),
-            "break": _pool_map(raw["break"]),
-        }
-        actual = trade_date
-        if actual is not None and actual < today:
-            with contextlib.suppress(OSError):
-                _store_json(_cache_path(data_dir, actual), payload)
-        return payload
-    except FuyaoError as e:
-        # 显式日期失败 (当日未发布 / 边界日) → 回退上一交易日一次
-        if trade_date is not None:
-            prev = _prev_trading_day(data_dir, trade_date)
-            if prev is not None:
-                try:
-                    cached_prev = _load_json(_cache_path(data_dir, prev))
-                    if cached_prev is not None:
-                        base = dict(cached_prev)
-                        base.pop("state", None)
-                        return {**base, "state": "fallback_prev",
-                                "requested_date": explicit}
-                    raw_prev = _fetch_pools(provider, prev.isoformat())
-                    base = {
-                        "requested_date": prev.isoformat(),
-                        "trade_date": prev.isoformat(),
-                        "up": _pool_map(raw_prev["up"]),
-                        "down": _pool_map(raw_prev["down"]),
-                        "break": _pool_map(raw_prev["break"]),
-                    }
-                    with contextlib.suppress(OSError):
-                        _store_json(_cache_path(data_dir, prev), {**base, "state": "ok"})
-                    return {**base, "state": "fallback_prev",
-                            "requested_date": explicit}
-                except FuyaoError:
-                    pass
-        logger.warning("涨跌停池拉取失败: %s", e)
-        return {"state": "no_data", "message": str(e)}
+    n_fallback = sum(1 for s in states.values() if s == "fallback_prev")
+    n_missing = sum(1 for s in states.values() if s not in data_states)
+    if n_missing:
+        state = "partial"
+    elif n_fallback:
+        state = "fallback_prev"
+    else:
+        state = "ok"
+
+    actual_dates = {
+        meta.get("trade_date") for _, meta in per.values() if meta.get("trade_date")
+    }
+    payload = {
+        "state": state,
+        "requested_date": explicit,
+        "trade_date": actual_dates.pop() if len(actual_dates) == 1 else explicit,
+        "up": per["up"][0],
+        "down": per["down"][0],
+        "break": per["break"][0],
+        "pool_states": {
+            kind: {"state": meta["state"], "trade_date": meta.get("trade_date")}
+            for kind, (_, meta) in per.items()
+        },
+    }
+    return payload
 
 
 def get_ladder_matrix(data_dir: Path) -> dict:

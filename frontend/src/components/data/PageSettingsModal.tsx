@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import {
   DndContext,
   closestCenter,
@@ -26,6 +26,7 @@ export type CardKey =
   | 'index_instruments' | 'index_daily' | 'index_minute' | 'index_enriched'
   | 'etf_instruments' | 'etf_daily' | 'etf_minute' | 'etf_adj' | 'etf_enriched'
   | 'regime' | 'mainline' | 'depth5' | 'dragon_tiger'
+  | 'limit_up_pool' | 'limit_down_pool' | 'limit_break_pool'
 
 export const DATA_CARD_GROUPS: { key: CardGroup; label: string }[] = [
   { key: 'stock', label: '个股' },
@@ -52,24 +53,27 @@ export const DATA_CARD_DEFS: CardDef[] = [
   { key: 'stock_daily',        label: '日 K',       desc: 'A 股日K线数据 · 全市场',           group: 'stock', defaultHiddenIfNoCap: false },
   { key: 'stock_minute',       label: '分钟 K',     desc: '个股分钟K(依赖分钟K批量数据)',     group: 'stock', defaultHiddenIfNoCap: true },
   { key: 'stock_adj',          label: '除权因子',   desc: '个股复权计算因子',                 group: 'stock', defaultHiddenIfNoCap: true },
-  { key: 'stock_enriched',     label: 'Enriched',   desc: '复权 OHLCV + 技术指标 + 信号',     group: 'stock', defaultHiddenIfNoCap: false },
+  { key: 'stock_enriched',     label: '技术指标',   desc: '复权 OHLCV + 技术指标 + 信号',     group: 'stock', defaultHiddenIfNoCap: false },
   { key: 'stock_financials',   label: '财务数据',   desc: '财报 / 指标 / 历史股本',            group: 'stock', defaultHiddenIfNoCap: true },
   // ── 指数 ──
   { key: 'index_instruments',  label: '指数维表',   desc: 'CN_Index 指数元数据',              group: 'index', defaultHiddenIfNoCap: false },
   { key: 'index_daily',        label: '日 K',       desc: '指数日K线(不复权) · 全量',          group: 'index', defaultHiddenIfNoCap: false },
   { key: 'index_minute',       label: '分钟 K',     desc: '指数分钟K · 自选范围',             group: 'index', defaultHiddenIfNoCap: true },
-  { key: 'index_enriched',     label: 'Enriched',   desc: '指数技术指标(不复权)',             group: 'index', defaultHiddenIfNoCap: false },
+  { key: 'index_enriched',     label: '技术指标',   desc: '指数技术指标(不复权)',             group: 'index', defaultHiddenIfNoCap: false },
   // ── ETF ──
   { key: 'etf_instruments',    label: 'ETF 维表',   desc: '场内基金元数据',                   group: 'etf',   defaultHiddenIfNoCap: false },
   { key: 'etf_daily',          label: '日 K',       desc: 'ETF 日K线(原始价) · 可复权',        group: 'etf',   defaultHiddenIfNoCap: false },
   { key: 'etf_minute',         label: '分钟 K',     desc: 'ETF 分钟K · 自选范围',             group: 'etf',   defaultHiddenIfNoCap: true },
   { key: 'etf_adj',            label: '除权因子',   desc: 'ETF 分红/拆分复权因子',            group: 'etf',   defaultHiddenIfNoCap: true },
-  { key: 'etf_enriched',       label: 'Enriched',   desc: 'ETF 前复权价 + 技术指标',          group: 'etf',   defaultHiddenIfNoCap: false },
+  { key: 'etf_enriched',       label: '技术指标',   desc: 'ETF 前复权价 + 技术指标',          group: 'etf',   defaultHiddenIfNoCap: false },
   // ── 扩展 ──
   { key: 'regime',             label: '市场环境',   desc: '每日环境状态 · 本地计算',          group: 'ext',   defaultHiddenIfNoCap: false },
   { key: 'mainline',           label: '市场主线',   desc: '概念/行业涨停梯队 · 本地聚合',      group: 'ext',   defaultHiddenIfNoCap: false },
   { key: 'depth5',             label: '五档盘口',   desc: 'sealed 真假涨停快照 · 盘后定版',    group: 'ext',   defaultHiddenIfNoCap: true },
   { key: 'dragon_tiger',       label: '龙虎榜',     desc: '龙虎榜三榜 · fuyao 按日缓存',      group: 'ext',   defaultHiddenIfNoCap: false },
+  { key: 'limit_up_pool',      label: '涨停股池',   desc: 'fuyao 涨停池 · 按日独立缓存',      group: 'ext',   defaultHiddenIfNoCap: false },
+  { key: 'limit_down_pool',    label: '跌停股池',   desc: 'fuyao 跌停池 · 按日独立缓存',      group: 'ext',   defaultHiddenIfNoCap: false },
+  { key: 'limit_break_pool',   label: '炸板股池',   desc: 'fuyao 炸板池 · 按日独立缓存',      group: 'ext',   defaultHiddenIfNoCap: false },
 ]
 
 const DEFAULT_ORDER = DATA_CARD_DEFS.map(d => d.key)
@@ -119,9 +123,16 @@ const CAP_KEY_MAP: Partial<Record<CardKey, string>> = {
 
 const GROUP_OF = new Map<CardKey, CardGroup>(DATA_CARD_DEFS.map(d => [d.key, d.group]))
 
-/** 卡片所属分组(供页面按组渲染) */
-export function cardGroupOf(key: CardKey): CardGroup {
-  return GROUP_OF.get(key) ?? 'ext'
+/** 卡片排序/显隐存储的键: 内置卡用 CardKey, 扩展数据卡用 `ext:<config_id>` */
+export type CardOrderKey = CardKey | `ext:${string}`
+
+export const extCardKey = (id: string): `ext:${string}` => `ext:${id}`
+export const isExtCardKey = (k: string): k is `ext:${string}` => k.startsWith('ext:')
+export const extCardId = (k: string) => k.slice(4)
+
+/** 卡片所属分组(供页面按组渲染); 未知 key (含 ext:*) 归入扩展组 */
+export function cardGroupOf(key: string): CardGroup {
+  return GROUP_OF.get(key as CardKey) ?? 'ext'
 }
 
 /**
@@ -158,45 +169,61 @@ export function getCardVisibility(
  * - 用户拖拽设置过 → 用设置值(旧 key 展开为新 key, 去重; 补齐新增 key)
  * - 未设置 → 用 DATA_CARD_DEFS 默认顺序
  */
-export function getCardOrder(): CardKey[] {
+export function getCardOrder(): string[] {
   const saved = storage.dataCardOrder.get([]) as string[]
   const known = new Set<string>(DEFAULT_ORDER)
-  const expanded: CardKey[] = []
-  const push = (k: CardKey) => { if (!expanded.includes(k)) expanded.push(k) }
+  const expanded: string[] = []
+  const push = (k: string) => { if (!expanded.includes(k)) expanded.push(k) }
   if (saved.length) {
     for (const raw of saved) {
-      if (known.has(raw)) {
-        push(raw as CardKey)
+      if (known.has(raw) || raw.startsWith('ext:')) {
+        push(raw)
       } else {
         for (const k of LEGACY_KEY_MAP[raw] ?? []) push(k)
       }
     }
   }
-  // 补齐未出现的 key(新增卡片按默认顺序追加)
+  // 补齐未出现的内置 key(新增卡片按默认顺序追加; ext:* 由调用方按配置补齐)
   for (const k of DEFAULT_ORDER) push(k)
   return expanded
 }
 
+export interface ExtCardItem {
+  id: string
+  label: string
+  description?: string
+}
+
 export function PageSettingsModal({
   caps,
+  extItems = [],
 }: {
   caps: Record<string, unknown> | undefined
+  /** 扩展数据卡配置 (动态, key = `ext:<id>`) */
+  extItems?: ExtCardItem[]
 }) {
   const [visible, setVisible] = useState<Record<string, boolean>>(() => getCardVisibility(caps))
-  const [order, setOrder] = useState<CardKey[]>(() => getCardOrder())
+  const [order, setOrder] = useState<string[]>(() => getCardOrder())
+
+  const extById = useMemo(() => new Map(extItems.map(e => [e.id, e])), [extItems])
+  // 新增的扩展配置尚未进入已存排序 → 追加到末尾(扩展组内靠后)
+  const displayOrder = useMemo(() => {
+    const missing = extItems.map(e => extCardKey(e.id)).filter(k => !order.includes(k))
+    return missing.length ? [...order, ...missing] : order
+  }, [order, extItems])
 
   const persistVisible = (next: Record<string, boolean>) => {
     setVisible(next)
     storage.dataCardVisible.set(next)
     window.dispatchEvent(new CustomEvent('data-card-visible-change'))
   }
-  const persistOrder = (next: CardKey[]) => {
+  const persistOrder = (next: string[]) => {
     setOrder(next)
     storage.dataCardOrder.set(next)
     window.dispatchEvent(new CustomEvent('data-card-visible-change'))
   }
 
-  const toggle = (key: CardKey) => persistVisible({ ...visible, [key]: !(visible[key] ?? true) })
+  const toggle = (key: string) => persistVisible({ ...visible, [key]: !(visible[key] ?? true) })
 
   const reset = () => {
     // 恢复默认: 默认顺序 + 除 defaultHidden 外全部显示
@@ -219,12 +246,12 @@ export function PageSettingsModal({
   const handleDragEnd = (event: DragEndEvent) => {
     const { active, over } = event
     if (!over || active.id === over.id) return
-    const oldIdx = order.indexOf(active.id as CardKey)
-    const newIdx = order.indexOf(over.id as CardKey)
+    const oldIdx = displayOrder.indexOf(active.id as string)
+    const newIdx = displayOrder.indexOf(over.id as string)
     if (oldIdx < 0 || newIdx < 0) return
     // 只允许组内排序 — 跨组拖动视为无效(页面按固定组序渲染)
-    if (cardGroupOf(active.id as CardKey) !== cardGroupOf(over.id as CardKey)) return
-    persistOrder(arrayMove(order, oldIdx, newIdx))
+    if (cardGroupOf(active.id as string) !== cardGroupOf(over.id as string)) return
+    persistOrder(arrayMove(displayOrder, oldIdx, newIdx))
   }
 
   return (
@@ -239,7 +266,7 @@ export function PageSettingsModal({
       >
         <div className="space-y-4">
           {DATA_CARD_GROUPS.map((group) => {
-            const groupKeys = order.filter(k => cardGroupOf(k) === group.key)
+            const groupKeys = displayOrder.filter(k => cardGroupOf(k) === group.key)
             if (!groupKeys.length) return null
             return (
               <div key={group.key}>
@@ -249,17 +276,18 @@ export function PageSettingsModal({
                 <SortableContext items={groupKeys} strategy={verticalListSortingStrategy}>
                   <div className="space-y-1.5">
                     {groupKeys.map((key) => {
-                      const def = defByKey.get(key)
-                      if (!def) return null
-                      const on = visible[def.key] ?? true
+                      const def = defByKey.get(key as CardKey)
+                      const ext = def ? null : extById.get(extCardId(key))
+                      if (!def && !ext) return null
+                      const on = visible[key] ?? true
                       return (
                         <SortableCardRow
-                          key={def.key}
-                          id={def.key}
-                          label={def.label}
-                          desc={def.desc}
+                          key={key}
+                          id={key}
+                          label={def?.label ?? ext!.label}
+                          desc={def?.desc ?? (ext!.description || '扩展数据 · ext_data')}
                           on={on}
-                          onToggle={() => toggle(def.key)}
+                          onToggle={() => toggle(key)}
                         />
                       )
                     })}
@@ -286,7 +314,7 @@ export function PageSettingsModal({
 function SortableCardRow({
   id, label, desc, on, onToggle,
 }: {
-  id: CardKey
+  id: string
   label: string
   desc: string
   on: boolean

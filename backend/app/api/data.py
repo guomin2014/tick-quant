@@ -220,6 +220,7 @@ _TABLE_TTLS = {
         "daily", "enriched", "index_daily", "index_enriched", "index_instruments",
         "etf_daily", "etf_enriched", "etf_instruments", "minute", "etf_minute",
         "index_minute", "etf_adj_factor", "mainline", "depth5", "dragon_tiger",
+        "limit_up_pool", "limit_down_pool", "limit_break_pool",
         "adj_factor", "instruments", "financials",
     )
 }
@@ -650,6 +651,50 @@ def _safe_aggregate_dragon_tiger(repo) -> dict | None:
     }
 
 
+def _safe_aggregate_limit_pool(repo, kind: str) -> dict | None:
+    """涨跌停池缓存统计 — limit_pool/{up|down|break}/date=*.json 按日独立缓存;
+    兼容旧版合并文件 limit_pool/date=*.json (三池合一, 按 kind 切片)。"""
+    import json
+
+    data_dir = repo.store.data_dir
+    pool_dir = data_dir / "limit_pool" / kind
+    entries: list[tuple[str, int]] = []  # (date, 条目数)
+    symbols: set[str] = set()
+    seen_dates: set[str] = set()
+
+    def _consume(path, items_getter):
+        try:
+            payload = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return
+        items = items_getter(payload)
+        if not isinstance(items, dict):
+            return
+        day = path.name[5:-5]
+        if len(day) != 10 or day in seen_dates:
+            return
+        seen_dates.add(day)
+        entries.append((day, len(items)))
+        symbols.update(items.keys())
+
+    for f in sorted(pool_dir.glob("date=*.json")):
+        _consume(f, lambda p: p.get("items"))
+    legacy_dir = data_dir / "limit_pool"
+    for f in sorted(legacy_dir.glob("date=*.json")):
+        _consume(f, lambda p, k=kind: p.get(k) if p.get("state") in ("ok", "fallback_prev") else None)
+
+    if not entries:
+        return None
+    entries.sort()
+    return {
+        "rows": sum(n for _, n in entries),
+        "symbols_covered": len(symbols),
+        "trading_days": len(entries),
+        "earliest_date": entries[0][0],
+        "latest_date": entries[-1][0],
+    }
+
+
 def _safe_aggregate_financials(repo) -> dict | None:
     """财务数据统计 — 检查各表文件是否存在及行数。"""
     data_dir = repo.store.data_dir
@@ -742,6 +787,9 @@ def _compute_storage(data_dir: Path) -> dict:
         "depth5": data_dir / "depth5",
         "mainline_history": data_dir / "mainline_history",
         "dragon_tiger": data_dir / "dragon_tiger",
+        "limit_up_pool": data_dir / "limit_pool" / "up",
+        "limit_down_pool": data_dir / "limit_pool" / "down",
+        "limit_break_pool": data_dir / "limit_pool" / "break",
         "adj_factor": data_dir / "adj_factor",
         "instruments": data_dir / "instruments",
         "ext_data": data_dir / "ext_data",
@@ -753,6 +801,16 @@ def _compute_storage(data_dir: Path) -> dict:
         total_size += sz
         stats[f"{key}_files"] = fc
         stats[f"{key}_size_mb"] = sz
+
+    # limit_pool 根目录散文件 (ladder.json 天梯矩阵; 旧版合并缓存迁移期可能共存)
+    lp_dir = data_dir / "limit_pool"
+    if lp_dir.is_dir():
+        for entry in os.scandir(lp_dir):
+            if entry.is_file(follow_symlinks=False):
+                try:
+                    total_size += entry.stat().st_size / 1048576
+                except OSError:
+                    pass
 
     # total: 再加上其他零散目录 (financials 有下方专属明细统计, 不在此列)
     other_dirs = ["pools", "backtest_results", "screener_results", "ai_cache"]
@@ -834,6 +892,9 @@ async def status(request: Request) -> dict:
         "mainline": _safe_aggregate_mainline,
         "depth5": _safe_aggregate_depth5,
         "dragon_tiger": _safe_aggregate_dragon_tiger,
+        "limit_up_pool": lambda repo: _safe_aggregate_limit_pool(repo, "up"),
+        "limit_down_pool": lambda repo: _safe_aggregate_limit_pool(repo, "down"),
+        "limit_break_pool": lambda repo: _safe_aggregate_limit_pool(repo, "break"),
         "adj_factor": _safe_aggregate_adj_factor,
         "instruments": _safe_aggregate_instruments,
         "financials": _safe_aggregate_financials,

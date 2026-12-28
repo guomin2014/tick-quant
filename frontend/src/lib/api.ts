@@ -912,6 +912,29 @@ export interface DragonTigerPayload {
   hot_money?: { trade_date?: string | null; count?: number | null; hot_money_items?: DragonTigerHotMoney[] }
 }
 
+// ===== 涨跌停三池 (fuyao 专有, 按日独立缓存) =====
+export interface LimitPoolPayload {
+  state: 'ok' | 'fallback_prev' | 'partial' | 'no_data' | 'source_unavailable' | string
+  requested_date?: string | null
+  trade_date?: string | null
+  message?: string
+  /** {symbol: item原始字段} */
+  up?: Record<string, Record<string, unknown>>
+  down?: Record<string, Record<string, unknown>>
+  break?: Record<string, Record<string, unknown>>
+  /** 各池明细状态 (partial 时区分哪个池失败) */
+  pool_states?: Record<string, { state: string; trade_date?: string | null }>
+}
+
+export interface LimitUpLadderPayload {
+  state: 'ok' | 'source_unavailable' | 'no_data' | string
+  fetched_date?: string
+  message?: string
+  window?: Record<string, unknown>
+  /** {date: {boards: {...}}} 近 30 交易日连板矩阵 */
+  days?: Record<string, { boards?: Record<string, unknown[]> }>
+}
+
 // ===== 盘前风向标 (fuyao 专有, 复盘页) =====
 export interface AuctionBenchmarkItem {
   thscode: string
@@ -4538,6 +4561,16 @@ export const api = {
     )
   },
 
+  /** 涨跌停三池 (fuyao 专有; asOf 为空取最新交易日, 历史日按日缓存) */
+  limitPools: (asOf?: string) => {
+    const qs = asOf ? `?as_of=${encodeURIComponent(asOf)}` : ''
+    return request<LimitPoolPayload>(`/api/screener/limit-pools${qs}`)
+  },
+
+  /** 连板天梯矩阵 (fuyao 专有; 近 30 交易日, 按日缓存) */
+  limitUpLadder: () =>
+    request<LimitUpLadderPayload>('/api/screener/limit-up-ladder'),
+
   conceptLeader: (params: {
     asOf?: string
     windowDays: number
@@ -6252,6 +6285,9 @@ export interface DataStatus {
   mainline?: TableStats | null
   depth5?: TableStats | null
   dragon_tiger?: TableStats | null
+  limit_up_pool?: TableStats | null
+  limit_down_pool?: TableStats | null
+  limit_break_pool?: TableStats | null
   adj_factor: TableStats | null
   instruments: InstrumentsStats | null
   financials: { rows: number; tables: Record<string, { rows: number; symbols: number }> } | null
@@ -6288,6 +6324,12 @@ export interface DataStatus {
     financials_size_mb?: number
     ext_data_files?: number
     ext_data_size_mb?: number
+    limit_up_pool_files?: number
+    limit_up_pool_size_mb?: number
+    limit_down_pool_files?: number
+    limit_down_pool_size_mb?: number
+    limit_break_pool_files?: number
+    limit_break_pool_size_mb?: number
     total_size_mb: number
   } | null  // 后台统计尚未生成快照时为 null, 不代表无数据
   next_pipeline_run: string | null

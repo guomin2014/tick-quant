@@ -116,7 +116,8 @@ def _load_limit_pool(data_dir, as_of) -> dict | None:
     except Exception:
         logger.debug("涨跌停池兜底加载失败", exc_info=True)
         return None
-    if not isinstance(payload, dict) or payload.get("state") not in ("ok", "fallback_prev"):
+    # partial = 部分池成功: 已得池的封单/字段照常叠加, 缺失池保持 pending 降级
+    if not isinstance(payload, dict) or payload.get("state") not in ("ok", "fallback_prev", "partial"):
         return None
     return payload
 

@@ -24,6 +24,9 @@ export const CARD_META: Record<string, {
   mainline:    { capKey: '',                        missingCapName: '' },
   depth5:      { capKey: 'depth5.batch',            missingCapName: '五档盘口' },
   dragon_tiger:{ capKey: '',                        missingCapName: '' },
+  limit_up_pool:   { capKey: '',                    missingCapName: '' },
+  limit_down_pool: { capKey: '',                    missingCapName: '' },
+  limit_break_pool:{ capKey: '',                    missingCapName: '' },
 }
 
 export function Pill({ label, value }: { label: string; value: number | string }) {
