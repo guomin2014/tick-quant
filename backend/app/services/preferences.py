@@ -763,6 +763,18 @@ def get_pipeline_regime_enabled() -> bool:
     return load().get("pipeline_regime_enabled", False)
 
 
+def get_pipeline_mainline_enabled() -> bool:
+    """盘后管道是否自动计算市场主线。默认跟随 regime 开关(历史耦合);
+
+    显式设置 pipeline_mainline_enabled 后独立控制。主线是本地窄扫描聚合,
+    开销远小于 regime 全量回填, 但首次/regime 表为空时同样需要回填历史。
+    """
+    v = load().get("pipeline_mainline_enabled")
+    if v is None:
+        return get_pipeline_regime_enabled()
+    return bool(v)
+
+
 # regime 全量回填分批参数范围:
 # - batch_days: 每批目标交易日数。越小内存越省、批次越多越慢; ma20 需 20 交易日,
 #   故下限 25(留 warmup 余量), 上限 500(约 2 年)。

@@ -112,7 +112,7 @@ class MinuteQueryMixin:
             pending = self._pending_stock_minutes
             version = pending.version if asset_type == "stock" and pending and start <= pending.day <= end else None
             snapshot_version = None
-            if asset_type == "stock":
+            if asset_type in ("stock", "index"):
                 try:
                     from app.services import snapshot_minutes
                     snapshot_version = snapshot_minutes.version_stamp(start, end)
@@ -161,12 +161,16 @@ class MinuteQueryMixin:
         return str(path) if path.exists() else None
 
     def _snapshot_minute_enabled(self, asset_type: str) -> bool:
-        """快照累积临时分钟K仅 stock 可见; 正式分区按键优先, 临时K只补缺。
+        """快照累积临时分钟K对 stock/index 可见; 正式分区按键优先, 临时K只补缺。
+
+        指数与个股共用 kline_minute 下的 .temp 分区 (符号空间不相交),
+        与 /api/index/minute 的快照兜底同一语义: 未同步正式分钟K前
+        用实时快照累积分时, 正式落盘后按 (日期, 标的) 剔除。
 
         总开关 minute_snapshot_enabled 关闭时读侧整体隐藏 (数据仍留盘,
         重新开启即恢复可见), 与写侧聚合开关同一偏好。
         """
-        if asset_type != "stock":
+        if asset_type not in ("stock", "index"):
             return False
         try:
             from app.services import preferences

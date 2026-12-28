@@ -203,12 +203,17 @@ def scan_minute_coverage_deep(
     today: _date,
     now_hm: tuple[int, int],
     limit: int = MAX_GAP_ROWS,
+    tracked: set[str] | None = None,
+    date_from: str | None = None,
+    date_to: str | None = None,
 ) -> dict:
-    """深度体检: 从分钟K首个分区日到最新日线分区日, 逐日核对分钟覆盖。
+    """深度体检: 覆盖日线分区全区间, 逐日核对分钟覆盖。
 
     与 scan_minute_gaps 的差异: 后者只检查分区内已出现标的的完整性;
     本函数以日线活跃标的 (volume/amount 非零) 为期望集合, 分区整体缺失
-    或大面积标的缺席的交易日同样记为异常。
+    或大面积标的缺席的交易日同样记为异常。扫描范围取日线分区首日到
+    最新日线分区日 —— 分钟同步窗口之前的日期同样是「分钟缺失」, 如实
+    计入 missing, 不能因分钟分区起步晚而漏掉。
 
     每日条目: {date, status, daily_active, minute_symbols, absent,
                incomplete_symbols, missing_bars}
@@ -216,6 +221,8 @@ def scan_minute_coverage_deep(
             ok=日线活跃标的全部覆盖完整。
     gaps 仍只列「有数据但不完整」的标的行 (截断语义同 scan_minute_gaps);
     缺席规模只进 days 汇总, 不逐符号铺行。
+    tracked 非空时期望集合收窄到该集合 (ETF/指数分钟K仅同步自选范围);
+    date_from/date_to (YYYY-MM-DD) 把扫描范围收窄到日线分区的子区间。
     """
     daily_dir = daily_dir_for(minute_dir)
     minute_parts = {
@@ -227,14 +234,15 @@ def scan_minute_coverage_deep(
         "inactive_symbol_days": 0, "range": None, "days": [], "gaps": [],
         "summary_by_date": [], "truncated": False, "limit": limit,
     }
-    if not minute_parts:
-        return empty
-    start = min(minute_parts)
     daily_parts = {
         ref.parent.name.removeprefix("date="): ref
         for ref in daily_dir.glob("date=*/part.parquet")
-        if ref.parent.name.removeprefix("date=") >= start
+        if (not date_from or ref.parent.name.removeprefix("date=") >= date_from)
+        and (not date_to or ref.parent.name.removeprefix("date=") <= date_to)
     }
+    if not daily_parts:
+        return empty
+    start = min(daily_parts)
 
     from app.services import minute_coverage
 
@@ -252,15 +260,23 @@ def scan_minute_coverage_deep(
         expected = expected_bars_for(trade_date, today, now_hm)
         if expected <= 0:
             continue   # 未开盘的当日不判定
-        active = _daily_active_symbols(daily_dir, date_str)
+        raw_active = _daily_active_symbols(daily_dir, date_str)
+        active = raw_active
+        if tracked is not None and active is not None:
+            active = active & tracked
+        # daily_active/absent/不完整同口径: 均按 tracked 收窄后的期望集
+        # (ETF/指数分钟K仅同步自选范围; 指数维表全量 599 只远大于同步范围)
         daily_active = len(active) if active is not None else None
+        # 期望集为空 (如指数自选为空) 时该日没有可核对标的, 不算异常
+        expect_empty = active is not None and not active
         part = minute_parts.get(date_str)
         entry = {
             "date": date_str,
-            "status": "missing",
+            "status": "ok" if expect_empty else "missing",
             "daily_active": daily_active,
             "minute_symbols": 0,
-            "absent": daily_active,
+            # 分区缺失日 absent 也要按 tracked 收窄后的期望集计, 与有分区日的 absent_set 口径一致
+            "absent": len(active) if active is not None else None,
             "incomplete_symbols": 0,
             "missing_bars": 0,
         }
@@ -280,6 +296,8 @@ def scan_minute_coverage_deep(
             absent_set = (active - present) if active is not None else set()
             scanned_symbols.update(absent_set)
             bad, inactive = _incomplete(groups, active, expected)
+            if expect_empty:
+                bad, inactive = bad.head(0), 0
             inactive_symbol_days += inactive
             entry.update({
                 "minute_symbols": len(present),
@@ -303,6 +321,9 @@ def scan_minute_coverage_deep(
                         break
             if present:
                 entry["status"] = "incomplete" if (entry["absent"] or bad.height) else "ok"
+        elif active is not None:
+            # 分区缺失日全部期望标的均缺席, 与有分区日的 absent_set 同口径计入
+            scanned_symbols.update(active)
         days.append(entry)
 
     by_date: dict[str, dict] = {}
@@ -335,11 +356,13 @@ def scan_minute_gap_day(
     today: _date,
     now_hm: tuple[int, int],
     limit: int = MAX_GAP_ROWS,
+    tracked: set[str] | None = None,
 ) -> dict | None:
     """单日深度口径明细: 缺席标的列表 + 不完整标的行 (供前端「查看详情」)。
 
     与 scan_minute_coverage_deep 同一判定口径, 但返回符号级明细而非计数。
     absent/incomplete 均按 limit 截断并附总数; 分区缺失时 absent = 全部日线活跃标的。
+    tracked 非空时期望集合收窄到该集合 (ETF/指数分钟K仅同步自选范围)。
     """
     try:
         trade_date = _date.fromisoformat(date_str)
@@ -349,7 +372,12 @@ def scan_minute_gap_day(
         return None
     daily_dir = daily_dir_for(minute_dir)
     expected = expected_bars_for(trade_date, today, now_hm)
-    active = _daily_active_symbols(daily_dir, date_str)
+    raw_active = _daily_active_symbols(daily_dir, date_str)
+    active = raw_active
+    if tracked is not None and active is not None:
+        active = active & tracked
+    # 与深度扫描同口径: 期望集按 tracked 收窄; 为空时该日无可核对标的
+    expect_empty = active is not None and not active
     part = minute_dir / f"date={date_str}" / "part.parquet"
 
     present: set[str] = set()
@@ -369,6 +397,8 @@ def scan_minute_gap_day(
                 present = set(groups["symbol"])
                 absent_set -= present
                 bad, _ = _incomplete(groups, active, expected)
+                if expect_empty:
+                    bad = bad.head(0)
                 for row in bad.sort(["covered", "symbol"]).iter_rows(named=True):
                     incomplete_rows.append({
                         "symbol": row["symbol"],
@@ -381,7 +411,7 @@ def scan_minute_gap_day(
                     })
 
     status = "ok"
-    if expected > 0:
+    if expected > 0 and not expect_empty:
         if not part or not present:
             status = "missing"
         elif absent_set or incomplete_rows:
@@ -405,6 +435,7 @@ def scan_minute_gap_day(
 
 def anomaly_symbol_sets(
     minute_dir: Path, date_str: str, *, today: _date, now_hm: tuple[int, int],
+    tracked: set[str] | None = None,
 ) -> tuple[set[str], set[str]]:
     """深度体检口径的当日异常标的全集: (缺席, 不完整), 不截断。
 
@@ -422,6 +453,8 @@ def anomaly_symbol_sets(
         return set(), set()
     daily_dir = daily_dir_for(minute_dir)
     active = _daily_active_symbols(daily_dir, date_str)
+    if tracked is not None and active is not None:
+        active = active & tracked
     absent = set(active) if active is not None else set()
     part = minute_dir / f"date={date_str}" / "part.parquet"
     if not part.exists():
@@ -439,22 +472,29 @@ def anomaly_symbol_sets(
 
 def reload_scope_symbols(
     data_dir: Path, date_str: str, mode: str, *, today: _date, now_hm: tuple[int, int],
+    tracked: dict[str, set[str] | None] | None = None,
 ) -> dict[str, list[str]]:
     """按日重拉的全市场标的池解析, 按资产分组。
 
     mode=full: 当日日线分区出现过的全部标的 (有日K即拉, 不限成交);
     mode=incremental: 深度体检口径的缺席 ∪ 不完整标的 (日线活跃但分钟异常)。
+    tracked 提供各资产的期望标的集 (ETF/指数为自选范围) 时, 结果收窄到该集合。
     """
     out: dict[str, list[str]] = {}
-    for asset, minute_name in (("stock", "kline_minute"), ("etf", "kline_etf_minute")):
+    tracked = tracked or {}
+    for asset, minute_name in (("stock", "kline_minute"), ("etf", "kline_etf_minute"), ("index", "kline_index_minute")):
         minute_dir = data_dir / minute_name
         if mode == "full":
             syms = daily_symbols(daily_dir_for(minute_dir), date_str) or set()
         else:
             absent, incomplete = anomaly_symbol_sets(
                 minute_dir, date_str, today=today, now_hm=now_hm,
+                tracked=tracked.get(asset),
             )
             syms = absent | incomplete
+        scope = tracked.get(asset)
+        if scope is not None:
+            syms = {s for s in syms if s in scope}
         if syms:
             out[asset] = sorted(syms)
     return out
@@ -483,12 +523,18 @@ def scan_minute_gaps(
     dates: list[str] | None = None,
     limit: int = MAX_GAP_ROWS,
     tracked: set[str] | None = None,
+    date_from: str | None = None,
+    date_to: str | None = None,
 ) -> dict:
     """扫描分钟分区, 返回缺口清单与按日/按股票的汇总。
 
     symbols / dates 为可选过滤 (前端点某只股票或某一天时收窄); 都不传 = 全量扫描。
+    date_from/date_to (YYYY-MM-DD) 把扫描收窄到该日期区间。
     """
     date_set = set(dates) if dates else None
+
+    def _in_range(date_str: str) -> bool:
+        return (not date_from or date_str >= date_from) and (not date_to or date_str <= date_to)
 
     gaps: list[MinuteGap] = []
     scanned_dates = 0
@@ -500,18 +546,25 @@ def scan_minute_gaps(
     from app.services import minute_coverage
 
     daily_dir = daily_dir_for(minute_dir)
-    parts = {p.parent.name[5:]: p for p in minute_dir.glob("date=*/part.parquet")}
+    parts = {
+        p.parent.name[5:]: p for p in minute_dir.glob("date=*/part.parquet")
+        if _in_range(p.parent.name[5:])
+    }
     # 只查已保存分钟覆盖的区间或显式指定的日期，不把整库日线都当成待补分钟。
     scope = set(symbols) if symbols else tracked
     if scope and (parts or date_set):
         lo, hi = (min(parts), max(parts)) if parts else ("", "")
+        if date_from:
+            lo = max(lo, date_from)
+        if date_to:
+            hi = min(hi, date_to) if hi else date_to
         for ref in daily_dir.glob("date=*/part.parquet"):
             key = ref.parent.name[5:]
-            if (key in date_set if date_set else lo <= key <= hi):
+            if (key in date_set if date_set else lo <= key <= hi) and _in_range(key):
                 parts.setdefault(key, minute_dir / ref.parent.name / "part.parquet")
     for part in sorted(parts.values()):
         date_str = part.parent.name.removeprefix("date=")
-        if date_set and date_str not in date_set:
+        if (date_set and date_str not in date_set) or not _in_range(date_str):
             continue
         try:
             trade_date = _date.fromisoformat(date_str)

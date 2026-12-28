@@ -63,6 +63,7 @@ def _run_pipeline(tmp_path: Path, monkeypatch, minute_provider: str) -> tuple[di
     repo = SimpleNamespace(
         store=SimpleNamespace(data_dir=tmp_path),
         latest_daily_date=lambda: date(2026, 9, 28),
+        get_index_symbol_set=lambda: set(),
     )
     return daily_pipeline.run_now(repo, CapabilitySet(set())), calls
 

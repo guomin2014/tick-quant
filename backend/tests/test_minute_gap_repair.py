@@ -43,7 +43,7 @@ def repair_env(monkeypatch, tmp_path):
     sync = MagicMock(return_value=480)
     refresh = MagicMock()
     invalidate = MagicMock()
-    pool = MagicMock(return_value=["600519.SH"])
+    pool = MagicMock(return_value=["600519.SH", "510300.SH"])
     monkeypatch.setattr(kline.kline_sync, "sync_and_persist_minute", sync)
     monkeypatch.setattr("app.jobs.daily_pipeline._refresh_single_view", refresh)
     monkeypatch.setattr("app.api.data.invalidate_storage_cache", invalidate)
@@ -54,6 +54,7 @@ def repair_env(monkeypatch, tmp_path):
         store=SimpleNamespace(data_dir=tmp_path),
         resolve_asset_type=lambda symbol: {"000001.SH": "index", "510300.SH": "etf"}.get(symbol, "stock"),
         get_index_symbol_set=lambda: {"000001.SH"},
+        get_etf_symbol_set=lambda: {"510300.SH"},
     )
     app.state.capabilities = object()
     with TestClient(app) as client:
@@ -129,7 +130,7 @@ def test_day_reload_routes_selected_assets_and_reports_progress(repair_env, monk
     def reload(repo, capset, day, groups, *, on_chunk_done, before_write, on_updated):
         assert repo is env.repo
         assert day == date(2026, 10, 20)
-        assert groups == {"stock": ["600000.SH"], "etf": ["510300.SH"]}
+        assert groups == {"stock": ["600000.SH"], "etf": ["510300.SH"], "index": ["000001.SH"]}
         on_chunk_done(1, 2, day.isoformat())
         before_write()
         return {"minute_rows": 3, "minute_added": 1, "minute_updated": 2,
@@ -138,14 +139,14 @@ def test_day_reload_routes_selected_assets_and_reports_progress(repair_env, monk
     monkeypatch.setattr(kline, "cn_today", lambda: date(2026, 10, 21))
     monkeypatch.setattr(kline.kline_sync, "reload_minute_day", reload)
     response = env.client.post("/api/kline/reload_minute_day", json={
-        "date": "2026-10-20", "symbols": [" 600000.sh ", "510300.SH", "600000.SH"],
+        "date": "2026-10-20", "symbols": [" 600000.sh ", "510300.SH", "600000.SH", "000001.SH"],
     })
     assert response.status_code == 200, response.text
     job_id = response.json()["job_id"]
     wait_for(lambda: env.store.get(job_id)["status"] == "succeeded")
     job = env.store.get(job_id)
     assert job["result"] == {"minute_rows": 3, "minute_added": 1, "minute_updated": 2,
-                             "minute_received": 10, "minute_missing": 7, "universe_size": 2}
+                             "minute_received": 10, "minute_missing": 7, "universe_size": 3}
     assert any(entry["msg"] == "正在重拉 2026-10-20 的分钟K…" for entry in job["log"])
     assert "预计仍缺 7 根" in job["log"][-1]["msg"]
     env.sync.assert_not_called()
@@ -156,7 +157,6 @@ def test_day_reload_routes_selected_assets_and_reports_progress(repair_env, monk
     {"date": "20261020", "symbols": ["600000.SH"]},
     {"date": "2026-10-22", "symbols": ["600000.SH"]},
     {"date": "2026-10-20", "symbols": []},
-    {"date": "2026-10-20", "symbols": ["000001.SH"]},
     {"date": "2026-10-20"},
     {"date": "2026-10-20", "symbols": [], "mode": "bogus"},
 ])
@@ -360,7 +360,6 @@ def test_cancelled_repair_refreshes_partial_data_and_releases_capacity(repair_en
     {"targets": []}, {"targets": [None]}, {"targets": [{"symbol": " "}]},
     {"targets": [{"symbol": "600000.SH", "date": "20250103"}]},
     {"targets": [{"symbol": "600000.SH", "date": "2999-01-03"}]},
-    {"targets": [{"symbol": "510300.SH", "date": "2025-01-03"}]},
     {"symbols": ["600000.SH"], "targets": [{"symbol": "600000.SH", "date": "2025-01-03"}]},
 ])
 def test_repair_rejects_invalid_date_targets(repair_env, body):

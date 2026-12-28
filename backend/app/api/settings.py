@@ -680,6 +680,8 @@ def get_preferences() -> dict:
         "pipeline_pull_etf": preferences.get_pipeline_pull_etf(),
         "pipeline_pull_index": preferences.get_pipeline_pull_index(),
         "pipeline_regime_enabled": preferences.get_pipeline_regime_enabled(),
+        "pipeline_mainline_enabled": preferences.get_pipeline_mainline_enabled(),
+        "mainline_filter": preferences.get_mainline_filter_config(),
         "regime_batch_days": preferences.get_regime_batch_days(),
         "regime_warmup_days": preferences.get_regime_warmup_days(),
         "pipeline_index_symbols": preferences.get_pipeline_index_symbols(),
@@ -1594,6 +1596,19 @@ def update_pipeline_regime_enabled(req: PipelineRegimeEnabledIn) -> dict:
     from app.services import preferences
     preferences.save({"pipeline_regime_enabled": bool(req.pipeline_regime_enabled)})
     return {"pipeline_regime_enabled": preferences.get_pipeline_regime_enabled()}
+
+
+class PipelineMainlineEnabledIn(BaseModel):
+    """盘后管道是否自动计算市场主线。"""
+    pipeline_mainline_enabled: bool
+
+
+@router.put("/preferences/pipeline-mainline-enabled")
+def update_pipeline_mainline_enabled(req: PipelineMainlineEnabledIn) -> dict:
+    """更新盘后管道主线自动计算开关。"""
+    from app.services import preferences
+    preferences.save({"pipeline_mainline_enabled": bool(req.pipeline_mainline_enabled)})
+    return {"pipeline_mainline_enabled": preferences.get_pipeline_mainline_enabled()}
 
 
 class IndexIntradayEqualWeightIn(BaseModel):

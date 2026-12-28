@@ -4,7 +4,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Activity, Calendar, Loader2, RefreshCw } from 'lucide-react'
 import { api, type IndexInstrument, type KlineRow, type MinuteKlineRow } from '@/lib/api'
 import { QK } from '@/lib/queryKeys'
-import { useCapabilities } from '@/lib/useSharedQueries'
+// import { useCapabilities } from '@/lib/useSharedQueries'
 import type { OHLC } from '@/lib/chart-types'
 import { PageHeader } from '@/components/PageHeader'
 import { LightweightDaily } from '@/components/charts/LightweightDaily'
@@ -76,8 +76,8 @@ export function Indices() {
 
   // 分时不再以 kline.minute.batch 能力门控: 源挂掉时后端仍能返回本地分区
   // 与快照累积分钟K, 能力只影响实时补拉, 不应隐藏本地数据。
-  const caps = useCapabilities()
-  const hasMinuteCap = !!caps.data?.capabilities?.['kline.minute.batch']
+  // const caps = useCapabilities()
+  // const hasMinuteCap = !!caps.data?.capabilities?.['kline.minute.batch']
 
   // 指数标的固定核心四只 (产品契约, 不再提供全指数搜索/浏览)
   const topRows: IndexInstrument[] = PINNED_INDEXES.map(p => ({
@@ -354,11 +354,6 @@ export function Indices() {
               </div>
               <div className="min-w-0 lg:flex-1 lg:border-l lg:border-border lg:pl-3" style={{ height: 620 }}>
                 <>
-                  {!hasMinuteCap && (
-                    <div className="pb-1 text-center text-[10px] text-muted">
-                      分钟源不可用，展示本地/快照数据
-                    </div>
-                  )}
                   {minute.isLoading && <div className="py-2 text-xs text-muted">分时加载中…</div>}
                   {!minute.isLoading && minuteRows.length === 0 && (
                     <div className="flex h-full items-center justify-center text-xs text-muted">

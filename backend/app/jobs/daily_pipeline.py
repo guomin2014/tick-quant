@@ -30,6 +30,7 @@ from app.parquet import parquet_glob
 from app.repository import KlineRepository
 from app.services import etf_adjustment, index_sync, instrument_sync, kline_sync
 from app.services import preferences as _prefs
+from app.services.index_const import CORE_INDEX_SYMBOLS
 from app.tickflow.pools import get_pool
 
 logger = logging.getLogger(__name__)
@@ -754,10 +755,10 @@ def run_now(
             stage_errors.append(f"compute_regime: {e}")
             skipped.append("regime")
 
-    # Step 2.7: 市场主线(概念/行业涨停梯队聚合) 增量计算 — regime 同开关。
+    # Step 2.7: 市场主线(概念/行业涨停梯队聚合) 增量计算 — 独立开关(未设置时跟随 regime)。
     # 只窄扫连板 >=1 的行, 增量通常 1 天, 开销可忽略。软失败: 不阻断主管道。
     mainline_rows = 0
-    if not _prefs_regime.get_pipeline_regime_enabled():
+    if not _prefs_regime.get_pipeline_mainline_enabled():
         skipped.append("mainline")
     else:
         try:
@@ -1056,9 +1057,9 @@ def _resolve_minute_symbols(capset: CapabilitySet, repo=None) -> list[str]:
     symbols = _resolve_universe(capset, repo, True)
     if repo is not None:
         # _resolve_universe 为日K池剔除指数; 分钟K有独立 kline_index_minute 分区,
-        # 自选指数与 ETF 一样加回 (仅自选, 指数不在 instruments 股票维表内)。
+        # 指数分钟K固定覆盖核心指数 (产品级固定清单, 见 index_const), 不随自选变化。
         index_set = repo.get_index_symbol_set()
-        symbols = sorted(set(symbols) | (set(get_pool("watchlist")) & index_set))
+        symbols = sorted(set(symbols) | (set(CORE_INDEX_SYMBOLS) & index_set))
     return symbols
 
 

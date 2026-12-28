@@ -20,9 +20,10 @@ quote_service 每轮实时快照到达时, 把 demand 命中的股票与全部�
 - kline_sync._write_minute_partition 每次正式分钟K落盘后调 discard_synced,
   按 (日期, 标的) 移除临时行 —— 「同步分钟K才替换/删除」; 未同步前一直保留。
 - 跨重启保留: 读侧直读分区文件; 内存仅做当日增量聚合与读缓存。
-- 仅 stock + index: 调用方传入 stock_records / index_records; 股票侧由
-  repository 读侧按 asset_type 叠加, 指数侧由 /api/index/minute 在分钟源
-  拉空时回退本帧 (指数无正式分钟分区, 与股票共用同一临时分区, 符号空间不相交)。
+- 仅 stock + index: 调用方传入 stock_records / index_records; 股票与指数
+  读侧都由 repository 按 asset_type 叠加 (/api/index/minute 另有自身兜底)。
+  指数已有正式 kline_index_minute 分区, 临时K同样按 (日期, 标的) 让位;
+  与个股共用同一临时分区, 符号空间不相交。
 - ETF 不进入: etf_records 不传入 record_batch。
 """
 from __future__ import annotations
