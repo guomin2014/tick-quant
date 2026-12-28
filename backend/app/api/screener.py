@@ -176,7 +176,12 @@ def _apply_limit_pool_overlay(
 
 
 def _first_limit_times(repo, df: "pl.DataFrame", as_of: date, is_down: bool, status_main: str, status_broken: str) -> "pl.DataFrame":
-    """触及涨跌停价的股票首次/最后时间 (HH:MM), 由当日分钟K回推; 无分钟数据返回空表。"""
+    """首次/最终涨跌停时间 (HH:MM), 由当日分钟K回推; 无分钟数据返回空表。
+
+    首次 = 首根触及涨跌停价的 bar; 最终 = 最后一段连续封板 (bar 收盘仍在
+    涨跌停价上) 的起始 bar —— 早盘封死全天显示首次封板时间, 盘中开板后
+    回封显示最后回封时间; 全程未封板(仅盘中触及)时回退为最后触及时间。
+    """
     import polars as pl
 
     price_col = "limit_down_price" if is_down else "limit_up_price"
@@ -195,16 +200,36 @@ def _first_limit_times(repo, df: "pl.DataFrame", as_of: date, is_down: bool, sta
     except Exception:
         logger.debug("首次涨跌停时间分钟K读取失败", exc_info=True)
         return pl.DataFrame()
-    if bars.is_empty() or not {"symbol", "datetime", touch_col}.issubset(bars.columns):
+    if bars.is_empty() or not {"symbol", "datetime", touch_col, "close"}.issubset(bars.columns):
         return pl.DataFrame()
-    joined = bars.join(targets, on="symbol", how="inner")
+    joined = bars.join(targets, on="symbol", how="inner").sort(["symbol", "datetime"])
+    if joined.is_empty():
+        return pl.DataFrame()
     touch = pl.col(touch_col) <= pl.col("_limit_price") if is_down else pl.col(touch_col) >= pl.col("_limit_price")
-    return (
-        joined.filter(touch)
+    # 封板 = bar 收盘仍在涨跌停价上 (盘中摸板但未封住不算)
+    sealed = pl.col("close") <= pl.col("_limit_price") if is_down else pl.col("close") >= pl.col("_limit_price")
+    j = joined.with_columns(sealed.alias("_sealed"))
+    # 每段封板的起始 bar: sealed 且同 symbol 前一根不 sealed (跨 symbol 边界由 over 隔断)
+    j = j.with_columns(
+        (pl.col("_sealed") & ~pl.col("_sealed").shift(1).over("symbol").fill_null(False)).alias("_run_start")
+    ).with_columns(
+        # 段起始时间向前填充: 封板段内所有 bar 归属同一段; 未封板 bar 的值不参与聚合
+        pl.when(pl.col("_run_start")).then(pl.col("datetime")).otherwise(None)
+        .forward_fill().alias("_run_start_dt")
+    )
+    touch_agg = j.filter(touch).group_by("symbol").agg(
+        pl.col("datetime").min().alias("_first_dt"),
+        pl.col("datetime").max().alias("_last_touch_dt"),
+    )
+    sealed_agg = (
+        j.filter(pl.col("_sealed"))
         .group_by("symbol")
-        .agg(
-            pl.col("datetime").min().alias("_first_dt"),
-            pl.col("datetime").max().alias("_last_dt"),
+        .agg(pl.col("_run_start_dt").max().alias("_final_seal_dt"))
+    )
+    return (
+        touch_agg.join(sealed_agg, on="symbol", how="left")
+        .with_columns(
+            pl.coalesce(pl.col("_final_seal_dt"), pl.col("_last_touch_dt")).alias("_last_dt")
         )
         .with_columns(
             pl.col("_first_dt").dt.strftime("%H:%M").alias("first_limit_time"),
