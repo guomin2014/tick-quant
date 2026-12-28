@@ -354,14 +354,20 @@ class ConceptLeaderService:
             sym for sym, (max_run, _) in run_stats.items() if max_run >= leader_days
         }
 
-        recent_concepts: set[str] = set()
-        if recent_days > 0 and len(trading_days) >= recent_days:
-            recent_window = trading_days[-recent_days:]
-            recent_concepts = {
-                concept
-                for concept, days in concept_days.items()
-                if all(day in days for day in recent_window)
-            }
+        # 最近连续出现天数 (从最新交易日向前连续出现的交易日数, 受统计窗口限制)
+        recent_streak: dict[str, int] = {}
+        for concept, days in concept_days.items():
+            streak = 0
+            for day in reversed(trading_days):
+                if day in days:
+                    streak += 1
+                else:
+                    break
+            recent_streak[concept] = streak
+        recent_concepts = {
+            concept for concept, streak in recent_streak.items()
+            if recent_days > 0 and streak >= recent_days
+        }
         ranked_concepts = sorted(
             concept_days,
             key=lambda c: (-len(concept_days[c]), -concept_rows.get(c, 0), c),
@@ -415,6 +421,7 @@ class ConceptLeaderService:
                 "label": "总龙头",
                 "appear_days": None,
                 "recent3": False,
+                "recent_streak": 0,
                 "symbols": sorted(leader_symbols, key=lambda s: _sort_key(s, leader_first=True)),
             }
         ]
@@ -426,6 +433,7 @@ class ConceptLeaderService:
                     "label": concept,
                     "appear_days": len(concept_days[concept]),
                     "recent3": concept in recent_concepts,
+                    "recent_streak": recent_streak.get(concept, 0),
                     "symbols": sorted(
                         concept_symbols.get(concept, set()),
                         key=lambda s: _sort_key(s, leader_first=False),
@@ -495,6 +503,7 @@ class ConceptLeaderService:
                     "label": "总龙头",
                     "appear_days": None,
                     "recent3": False,
+                    "recent_streak": 0,
                     "symbols": [],
                 }
             ],

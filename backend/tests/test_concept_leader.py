@@ -145,6 +145,10 @@ def test_concept_tabs_ranking_recent3_and_mapping(tmp_path):
         ("D", 3, True),  # 最近连续3天出现, 不在 Top2, 追加为特殊分组
     ]
     assert tabs[3]["key"] == "concept:D"
+    # 实际连续出现天数: A 连续 5 天, C 连续 4 天, D 连续 3 天 (标识展示实际连数而非阈值)
+    assert tabs[1]["recent_streak"] == 5
+    assert tabs[2]["recent_streak"] == 4
+    assert tabs[3]["recent_streak"] == 3
     assert "concept:B" not in [t["key"] for t in tabs]
     # C 组包含在 C 概念涨停过的 000003.SZ
     assert tabs[2]["symbols"] == ["000003.SZ"]
@@ -178,11 +182,14 @@ def test_concept_tabs_ranking_recent3_and_mapping(tmp_path):
     tabs_r4 = {t["label"]: t for t in res_r4["tabs"]}
     assert set(tabs_r4) == {"总龙头", "A", "C"}
     assert tabs_r4["A"]["recent3"] is True and tabs_r4["C"]["recent3"] is True
+    assert tabs_r4["A"]["recent_streak"] == 5 and tabs_r4["C"]["recent_streak"] == 4
     # 最近连续 5 日窗口下只有 A 持续出现
     res_r5 = svc.build(days[-1], window_days=5, leader_days=3, top_n=10, recent_days=5)
     tabs_r5 = {t["label"]: t for t in res_r5["tabs"]}
     assert tabs_r5["A"]["recent3"] is True
+    assert tabs_r5["A"]["recent_streak"] == 5
     assert tabs_r5["C"]["recent3"] is False and tabs_r5["D"]["recent3"] is False
+    assert tabs_r5["C"]["recent_streak"] == 4 and tabs_r5["D"]["recent_streak"] == 3
 
     # 过滤概念: 被过滤分组不参与排名与 tab, TopN 由后续分组补齐
     res4 = svc.build(days[-1], window_days=5, leader_days=3, top_n=2, excluded_concepts={"A"})

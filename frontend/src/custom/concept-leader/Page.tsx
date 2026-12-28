@@ -693,7 +693,7 @@ function LeaderTable({
         )}
         {tab.recent3 && (
           <span className="rounded-full bg-amber-400/15 px-2 py-0.5 text-[10px] font-medium text-amber-400">
-            最近连续{recentDays}天出现
+            最近连续{tab.recent_streak || recentDays}天出现
           </span>
         )}
         <div className="ml-auto flex flex-wrap items-center gap-2">
@@ -1033,7 +1033,7 @@ export function ConceptLeader() {
                       title={
                         tab.kind === 'leader'
                           ? `窗口内存在连续 ${config.leaderDays} 天涨停的股票`
-                          : `${tab.label} · 窗口内出现 ${tab.appear_days ?? 0} 天${tab.recent3 ? ` · 最近连续${config.recentDays}天出现` : ''}`
+                          : `${tab.label} · 窗口内出现 ${tab.appear_days ?? 0} 天${tab.recent3 ? ` · 最近连续${tab.recent_streak || config.recentDays}天出现` : ''}`
                       }
                       className={cn(
                         'inline-flex shrink-0 items-center gap-1 rounded-lg border px-3 py-1.5 text-xs transition-colors',
@@ -1048,7 +1048,7 @@ export function ConceptLeader() {
                         <span className="text-[10px] text-muted">{tab.appear_days}天</span>
                       )}
                       {tab.recent3 && (
-                        <span className="rounded bg-amber-400/15 px-1 text-[10px] text-amber-400">{config.recentDays}连</span>
+                        <span className="rounded bg-amber-400/15 px-1 text-[10px] text-amber-400">{tab.recent_streak || config.recentDays}连</span>
                       )}
                     </button>
                   )

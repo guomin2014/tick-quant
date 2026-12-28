@@ -1786,6 +1786,8 @@ export interface ConceptLeaderTab {
   appear_days: number | null
   /** 最近连续 N 个交易日都出现 (N 由配置的 recent_days 决定, 默认 3) */
   recent3: boolean
+  /** 截至最新交易日实际连续出现的交易日数 (受统计窗口限制) */
+  recent_streak: number
   symbols: string[]
 }
 
