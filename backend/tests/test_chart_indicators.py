@@ -398,6 +398,33 @@ def test_prewarm_is_before_visible_data_cached_and_invalidated_on_history_repair
     assert repo.calls == 2
 
 
+def test_warmup_warnings_name_only_the_underfed_indicators(client):
+    repo = HistoryRepo()
+    repo.rows = frame(5).with_columns(
+        pl.col("close").alias("open"),
+        pl.col("close").alias("high"),
+        pl.col("close").alias("low"),
+    )
+    client.app.state.repo = repo
+    chart_indicators.clear_cache()
+    short = definition(name="短均线")
+    long = definition(
+        id="test_ma_long",
+        name="长均线",
+        parameters=[{"name": "N", "value": 20, "min": 2, "max": 60, "integer": True}],
+    )
+    body = {
+        "symbol": "x",
+        "timeframe": "daily",
+        "definitions": [short.model_dump(), long.model_dump()],
+        "rows": [{"time": r["time"], "close": r["close"]} for r in frame().to_dicts()[8:]],
+    }
+    result = client.post("/api/chart-indicators/evaluate", json=body).json()
+    assert len(result["warnings"]) == 1
+    assert "长均线" in result["warnings"][0]
+    assert "短均线" not in result["warnings"][0]
+
+
 def test_display_slice_is_part_of_cache_identity(client):
     repo = HistoryRepo()
     client.app.state.repo = repo

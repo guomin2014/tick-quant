@@ -82,6 +82,7 @@ function useIndicators(
 type State = ReturnType<typeof useIndicators>
 function IndicatorControls({ state, symbol, view, rows, notice, evalTimeframe, periodCode }: { state: State; symbol: string; view: IndicatorView; rows: readonly object[]; notice?: ReactNode; evalTimeframe?: IndicatorView; periodCode?: number }) {
   const [editor, setEditor] = useState<{ id?: string } | null>(null)
+  const [hintOpen, setHintOpen] = useState(false)
   const queryClient = useQueryClient()
   const savingVisibility = useIsMutating({ mutationKey: QK.chartIndicatorLibrary }) > 0
   const visibility = useMutation({
@@ -108,8 +109,11 @@ function IndicatorControls({ state, symbol, view, rows, notice, evalTimeframe, p
       [view]: current.library.views[view].map(selection => selection.id === id ? { ...selection, visible: selection.visible === false } : selection),
     } } })
   }
-  useEffect(() => setEditor(null), [symbol, view])
-  const messages = [...(state.result?.errors.map(e => `${e.name}：${e.message}`) ?? []), ...(state.result?.warnings ?? [])]
+  useEffect(() => { setEditor(null); setHintOpen(false) }, [symbol, view])
+  const hints = [
+    ...(state.result?.errors ?? []).map(e => ({ key: `error:${e.id}`, name: e.name, text: e.message })),
+    ...(state.result?.warnings ?? []).map((text, i) => ({ key: `warning:${i}`, name: null as string | null, text })),
+  ]
   return <>
     <div className="flex min-h-10 min-w-0 self-start flex-wrap content-center items-center gap-1 border-b border-border/50 px-2 py-1 text-xs sm:text-[11px]">
       <button type="button" aria-label={`${view === 'daily' ? '日K' : '分时'}自定义指标`}
@@ -129,9 +133,22 @@ function IndicatorControls({ state, symbol, view, rows, notice, evalTimeframe, p
       </span>}
       {state.values.isError && state.visibleIds.size > 0 && <span role="status" className="text-danger">指标计算失败 <button type="button" onClick={() => void state.values.refetch()} className="underline underline-offset-2">重试</button></span>}
       {visibility.isError && <span role="status" className="basis-full text-danger">指标显示状态保存失败：{visibility.error.message}</span>}
-      {messages.length > 0 && <details className="basis-full text-secondary"><summary className="cursor-pointer py-1">指标提示（{messages.length}）</summary>
-        <ul className="space-y-1 break-words pb-1 pl-4">{messages.map((message, i) => <li key={i}>{message}</li>)}</ul>
-      </details>}
+      {hints.length > 0 && (
+        <span className="relative ml-auto shrink-0">
+          <button type="button" aria-expanded={hintOpen} onClick={() => setHintOpen(v => !v)}
+            className="cursor-pointer py-1 text-secondary transition-colors hover:text-foreground">
+            指标提示（{hints.length}）
+          </button>
+          {hintOpen && <>
+            <button type="button" aria-label="关闭指标提示" onClick={() => setHintOpen(false)} className="fixed inset-0 z-10 cursor-default" />
+            <ul role="status" className="absolute right-0 top-full z-20 mt-1 max-h-64 w-80 overflow-auto rounded-md border border-border/70 bg-elevated p-3 text-[11px] text-secondary shadow-lg">
+              {hints.map(h => <li key={h.key} className="py-0.5">
+                {h.name ? <><span className="font-medium text-foreground">{h.name}</span>：{h.text}</> : h.text}
+              </li>)}
+            </ul>
+          </>}
+        </span>
+      )}
       {notice && <div className="basis-full">{notice}</div>}
       {editor && state.library.data && <Suspense fallback={<span role="status" className="basis-full px-3 text-xs text-secondary">正在打开指标编辑器…</span>}>
       <IndicatorManager key={`${symbol}:${view}`} initial={state.library.data} initialId={editor.id} symbol={symbol} view={view}

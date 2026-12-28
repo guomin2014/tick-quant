@@ -385,6 +385,7 @@ def evaluate(request: EvaluateRequest, repo=None) -> dict:
     errors = []
     valid = []
     count = 0
+    warmup_by_id: dict[str, int] = {}
     dependencies: set[str] = set()
     external: dict[str, ChartExternalField] = {}
     for definition in request.definitions:
@@ -397,6 +398,7 @@ def evaluate(request: EvaluateRequest, repo=None) -> dict:
                     raise ValueError("未连接扩展数据")
                 external.update({field.column: field for field in definition.external_fields})
             valid.append(definition)
+            warmup_by_id[definition.id] = warmup
             dependencies.update(required)
             if not (definition.reset_daily and request.timeframe == "minute"):
                 count = max(count, warmup)
@@ -501,12 +503,13 @@ def evaluate(request: EvaluateRequest, repo=None) -> dict:
                 {"id": definition.id, "name": definition.name, "message": str(exc)}
             )
     resampled = request.period_code not in (None, 0, 5)
-    warmup_insufficient = (len(source) < count) if resampled else (len(history) < count)
-    warnings = (
-        ["历史预热数据不足，较长周期的前段可能为空；递推指标从首个有效值初始化"]
-        if warmup_insufficient
-        else []
-    )
+    available = len(source) if resampled else len(history)
+    warnings = [
+        f"{definition.name}：历史预热数据不足，较长周期的前段可能为空；递推指标从首个有效值初始化"
+        for definition in valid
+        if not (definition.reset_daily and request.timeframe == "minute")
+        and warmup_by_id.get(definition.id, 0) > available
+    ]
     response = {
         "times": [r["time"] for r in source],
         "results": results,
