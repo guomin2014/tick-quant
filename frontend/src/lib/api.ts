@@ -6264,6 +6264,8 @@ export interface DataStatus {
     index_enriched_size_mb?: number
     index_instruments_files?: number
     index_instruments_size_mb?: number
+    index_minute_files?: number
+    index_minute_size_mb?: number
     etf_daily_files?: number
     etf_daily_size_mb?: number
     etf_enriched_files?: number

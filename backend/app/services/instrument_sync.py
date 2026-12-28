@@ -79,6 +79,7 @@ def sync_instruments(data_dir: Path) -> int:
     返回写入的行数。
     """
     all_rows = _fetch_instruments_via_provider()
+    failed_exchanges: list[str] = []
     if all_rows is None:
         # 未命中非 tickflow provider → 走 tickflow 直连
         tf = get_client()
@@ -91,7 +92,11 @@ def sync_instruments(data_dir: Path) -> int:
                 if items:
                     all_rows.extend(_flatten_instruments(items, current_limits=current_limits))
                     logger.info("instruments %s: %d stocks", ex, len(items))
+                else:
+                    failed_exchanges.append(ex)
+                    logger.warning("get_instruments(%s) 返回空, 保留历史维表行", ex)
             except Exception as e:
+                failed_exchanges.append(ex)
                 logger.warning("get_instruments(%s) failed: %s", ex, e)
 
     if not all_rows:
@@ -99,6 +104,8 @@ def sync_instruments(data_dir: Path) -> int:
 
     df = pl.DataFrame(all_rows)
     df = _preserve_instrument_fields(df, data_dir)
+    if failed_exchanges:
+        df = _retain_failed_exchanges(df, data_dir, failed_exchanges)
     df = df.with_columns(pl.lit(cn_today()).alias("as_of"))
 
     out = data_dir / "instruments" / "instruments.parquet"
@@ -116,6 +123,52 @@ def sync_instruments(data_dir: Path) -> int:
 _SHARE_FIELDS = (
     "listing_date", "total_shares", "float_shares", "tick_size",
 )
+
+
+def _retain_failed_exchanges(
+    df: pl.DataFrame, data_dir: Path, failed_exchanges: list[str]
+) -> pl.DataFrame:
+    """拉取失败的交易所保留历史维表行, 避免部分失败把整表覆盖成残缺。
+
+    只保留失败交易所的旧行, 且不覆盖本次已拉到的 symbol (新数据优先)。
+    """
+    path = data_dir / "instruments" / "instruments.parquet"
+    if not path.exists():
+        logger.warning(
+            "instruments %s 拉取失败且无历史维表可保留", "/".join(failed_exchanges)
+        )
+        return df
+    try:
+        existing = pl.read_parquet(path, glob=False)
+    except Exception as e:  # noqa: BLE001
+        logger.warning("instruments 历史维表读取失败, 无法保留失败交易所行: %s", e)
+        return df
+    if "exchange" not in existing.columns or "symbol" not in existing.columns:
+        return df
+
+    keep = existing.filter(
+        pl.col("exchange").is_in(failed_exchanges)
+        & ~pl.col("symbol").is_in(df["symbol"].to_list())
+    )
+    if keep.height == 0:
+        return df
+    common = [c for c in df.columns if c in keep.columns]
+    keep_aligned = keep.select(common)
+    for c in common:
+        if keep_aligned.schema[c] != df.schema[c]:
+            keep_aligned = keep_aligned.with_columns(pl.col(c).cast(df.schema[c]))
+    # 旧维表缺的新列补 null, 列序对齐后再纵向拼接
+    for c in df.columns:
+        if c not in keep_aligned.columns:
+            keep_aligned = keep_aligned.with_columns(
+                pl.lit(None).cast(df.schema[c]).alias(c)
+            )
+    merged = df.vstack(keep_aligned.select(df.columns))
+    logger.warning(
+        "instruments %s 拉取失败, 已保留历史维表 %d 行 (合计 %d)",
+        "/".join(failed_exchanges), keep.height, merged.height,
+    )
+    return merged
 
 
 def _preserve_instrument_fields(df: pl.DataFrame, data_dir: Path) -> pl.DataFrame:

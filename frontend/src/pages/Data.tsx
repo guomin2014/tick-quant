@@ -503,7 +503,7 @@ export function Data() {
       case 'stock_enriched':
         return (
           <StatCard
-            title="Enriched" hint="复权 OHLCV + 技术指标"
+            title="技术指标" hint="复权 OHLCV + 技术指标"
             stats={s?.enriched} loading={isLoading}
             {...prog('stock_enriched')} tierKey="enriched" capLimits={mergedCaps}
             auto={aShareAuto}
@@ -572,7 +572,7 @@ export function Data() {
       case 'index_enriched':
         return (
           <StatCard
-            title="Enriched" hint="指数技术指标 · 不复权"
+            title="技术指标" hint="指数技术指标 · 不复权"
             stats={s?.index_enriched} loading={isLoading}
             {...prog('index_enriched')} tierKey="enriched" capLimits={mergedCaps}
             auto={indexAuto}
@@ -583,7 +583,7 @@ export function Data() {
       case 'etf_instruments':
         return (
           <StatCard
-            title="ETF 维表" hint="场内基金元数据"
+            title="ETF维表" hint="场内基金元数据"
             stats={s?.etf_instruments} isInstrument loading={isLoading}
             tierKey="instruments" capLimits={mergedCaps}
             auto={etfAuto}
@@ -633,7 +633,7 @@ export function Data() {
       case 'etf_enriched':
         return (
           <StatCard
-            title="Enriched" hint="ETF 前复权价 + 指标"
+            title="技术指标" hint="ETF 前复权价 + 指标"
             stats={s?.etf_enriched} loading={isLoading}
             {...prog('etf_enriched')} tierKey="enriched" capLimits={mergedCaps}
             auto={etfAuto}
@@ -996,7 +996,7 @@ export function Data() {
                 <span className="font-mono text-xs text-muted">{storage ? `${storage.total_size_mb} MB` : '—'}</span>
               )}
             </div>
-            <div className="space-y-2">
+            <div className="max-h-[260px] space-y-2 overflow-y-auto pr-1">
               {isLoading ? (
                 Array.from({ length: 5 }).map((_, i) => (
                   <div key={i} className="flex items-center justify-between">
@@ -1009,15 +1009,20 @@ export function Data() {
                 ))
               ) : [
                 { label: '个股维表', files: storage?.instruments_files, size: storage?.instruments_size_mb },
-                { label: '日 K',     files: storage?.daily_files,       size: storage?.daily_size_mb },
-                { label: '除权因子', files: storage?.adj_factor_files,  size: storage?.adj_factor_size_mb },
-                { label: 'Enriched', files: storage?.enriched_files,    size: storage?.enriched_size_mb },
-                { label: '股票分钟 K', files: storage?.minute_files, size: storage?.minute_size_mb },
-                { label: 'ETF 日 K', files: storage?.etf_daily_files, size: storage?.etf_daily_size_mb },
-                { label: 'ETF 指标', files: storage?.etf_enriched_files, size: storage?.etf_enriched_size_mb },
-                { label: 'ETF 除权因子', files: storage?.etf_adj_factor_files, size: storage?.etf_adj_factor_size_mb },
-                { label: 'ETF 分钟 K', files: storage?.etf_minute_files, size: storage?.etf_minute_size_mb },
-                { label: '财务数据', files: storage?.financials_files,   size: storage?.financials_size_mb },
+                { label: '个股日K',     files: storage?.daily_files,       size: storage?.daily_size_mb },
+                { label: '个股除权因子', files: storage?.adj_factor_files,  size: storage?.adj_factor_size_mb },
+                { label: '个股指标', files: storage?.enriched_files,    size: storage?.enriched_size_mb },
+                { label: '个股分钟K', files: storage?.minute_files, size: storage?.minute_size_mb },
+                { label: '个股财务数据', files: storage?.financials_files,   size: storage?.financials_size_mb },
+                { label: '指数维表', files: storage?.index_instruments_files, size: storage?.index_instruments_size_mb },
+                { label: '指数日K', files: storage?.index_daily_files, size: storage?.index_daily_size_mb },
+                { label: '指数指标', files: storage?.index_enriched_files, size: storage?.index_enriched_size_mb },
+                { label: '指数分钟K', files: storage?.index_minute_files, size: storage?.index_minute_size_mb },
+                { label: 'ETF维表', files: storage?.etf_instruments_files, size: storage?.etf_instruments_size_mb },
+                { label: 'ETF日K', files: storage?.etf_daily_files, size: storage?.etf_daily_size_mb },
+                { label: 'ETF指标', files: storage?.etf_enriched_files, size: storage?.etf_enriched_size_mb },
+                { label: 'ETF除权因子', files: storage?.etf_adj_factor_files, size: storage?.etf_adj_factor_size_mb },
+                { label: 'ETF分钟K', files: storage?.etf_minute_files, size: storage?.etf_minute_size_mb },
               ].map((item) => (
                 <div key={item.label} className="flex items-center justify-between text-[11px]">
                   <span className="text-muted">{item.label}</span>
@@ -1189,7 +1194,7 @@ export function Data() {
 
       <AnimatePresence>
         {openSettings === 'enriched' && (
-          <SettingsModal title="Enriched · 计算设置" onClose={() => setOpenSettings(null)}>
+          <SettingsModal title="指标 · 计算设置" onClose={() => setOpenSettings(null)}>
             <EnrichedRebuildPanel
               isRunning={!!activeJobId}
               onStart={(jobId) => { setActiveJobId(jobId); setOpenSettings(null) }}
@@ -1489,7 +1494,7 @@ export function Data() {
                   </p>
                   <ul className="mt-2 text-[11px] text-muted leading-relaxed space-y-0.5">
                     <li>· 个股维表、日 K、除权因子</li>
-                    <li>· Enriched 指标数据、分钟 K</li>
+                    <li>· 指标数据、分钟 K</li>
                     <li>· 财务数据、指数、ETF</li>
                   </ul>
                   <p className="mt-2 text-[11px] text-danger/90">
