@@ -38,11 +38,13 @@ export interface LightweightIntradayProps {
   linkedPrice?: number | null
   onPriceHover?: (price: number | null) => void
   onPriceDoubleClick?: (price: number, currentPrice: number) => void
+  /** 隐藏顶部标题/工具行, 让读数条与相邻日K信息条顶对齐 (指数页分时用) */
+  hideToolbar?: boolean
 }
 export function LightweightIntraday({ symbol, assetType, data, sessions: supplied, date, prevClose, dailySummary, height = 420,
   showLimitLines = true, showAvgLine = true, showVolume = true, priceLimit, currentPrice, priceLines, linkedPrice, onPriceHover, onPriceDoubleClick, customIndicatorValues,
   toolbarStart,
-  alignedLayout = false, mainTimeAxis = false, indicatorControls, reservedBottomSpace }: LightweightIntradayProps) {
+  alignedLayout = false, mainTimeAxis = false, indicatorControls, reservedBottomSpace, hideToolbar = false }: LightweightIntradayProps) {
   const [yMode, setYMode] = useState<'adaptive' | 'limit'>('adaptive')
   const theme = useTheme()
   const precision = pricePrecision(assetType)
@@ -133,7 +135,7 @@ export function LightweightIntraday({ symbol, assetType, data, sessions: supplie
     })
     return result
   }, [model.series, scale, reference, limits, customSeries, showVolume])
-  const plotHeight = Math.max(250, height - CHART_LAYOUT.toolbar - CHART_LAYOUT.readout)
+  const plotHeight = Math.max(250, height - (hideToolbar ? 0 : CHART_LAYOUT.toolbar) - CHART_LAYOUT.readout)
   const paneHeights = useMemo(() => plotPaneHeights(plotHeight, Number(showVolume) + customSubs.length), [plotHeight, customSubs.length, showVolume])
   const paneDrawings = useMemo(() => indicatorPaneDrawings(customIndicatorValues, 'minute', firstCustomPane)
     .map((drawings, pane) => volumePanes.has(pane) ? [] : drawings), [customIndicatorValues, firstCustomPane, volumePanes])
@@ -161,7 +163,7 @@ export function LightweightIntraday({ symbol, assetType, data, sessions: supplie
   ], [customIndicatorValues, customTime, showVolume, firstCustomPane, volumePanes, minuteVolume])
 
   return <div className={`w-full min-w-0 ${alignedLayout ? 'stock-chart-stack' : ''}`} data-testid="lightweight-intraday">
-    <div className={`flex min-h-10 self-start flex-wrap items-center justify-between gap-2 border-b border-border/50 bg-elevated/20 px-3 py-1.5 ${alignedLayout || toolbarStart ? '' : 'xl:h-10 xl:flex-nowrap xl:py-0'} ${showLimitLines && !toolbarStart ? 'pr-10' : ''}`}>
+    {!hideToolbar && <div className={`flex min-h-10 self-start flex-wrap items-center justify-between gap-2 border-b border-border/50 bg-elevated/20 px-3 py-1.5 ${alignedLayout || toolbarStart ? '' : 'xl:h-10 xl:flex-nowrap xl:py-0'} ${showLimitLines && !toolbarStart ? 'pr-10' : ''}`}>
       {toolbarStart ?? <span className="shrink-0 text-xs font-semibold text-foreground">{supplied && sessions.length > 1 ? '多日分时' : '分时走势'}
         <span className="ml-2 font-mono text-[10px] text-muted">{supplied ? `${sessions.length} 个交易日` : date}</span>
       </span>}
@@ -176,7 +178,7 @@ export function LightweightIntraday({ symbol, assetType, data, sessions: supplie
           {option === 'adaptive' ? '自适应' : '涨跌停'}
         </button>)}
       </div>}
-    </div>
+    </div>}
     {indicatorControls}
     <div className={`min-h-16 self-start border-b border-border/50 px-3 py-2 font-mono text-[11px] tabular-nums ${alignedLayout || customMain.length ? '' : 'xl:h-16'}`}>
       <div className="flex min-h-5 flex-wrap items-center gap-x-3 gap-y-1">

@@ -371,6 +371,7 @@ export function Indices() {
                       date={selectedDate ?? undefined}
                       showLimitLines={false}
                       showAvgLine={false}
+                      hideToolbar
                       onPriceHover={setLinkedPrice}
                     />
                   )}
