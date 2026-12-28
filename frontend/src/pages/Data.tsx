@@ -40,7 +40,7 @@ import { formatScheduleDatePart, formatScheduleTimePart, isToday } from '@/lib/f
 import { findDataSource } from '@/lib/dataSources'
 
 // 拆分出的子组件
-import { StatCard, type FieldTab, type CapLimitValue } from '@/components/data/StatCard'
+import { StatCard, type CapLimitValue } from '@/components/data/StatCard'
 import { ActiveJobCard } from '@/components/data/ActiveJobCard'
 import { SectionTitle, HistoryRow } from '@/components/data/SectionTitle'
 import { EtfHistoryPanel } from '@/components/data/EtfHistoryPanel'
@@ -54,8 +54,11 @@ import { FinancialSyncPanel } from '@/components/data/FinancialSyncPanel'
 import { MinuteSyncConfig } from '@/components/data/MinuteSyncConfig'
 import { AdjFactorSyncConfig } from '@/components/data/AdjFactorSyncConfig'
 import { RegimeConfigCard } from '@/components/data/RegimeConfigCard'
+import { MainlineConfigCard } from '@/components/data/MainlineConfigCard'
+import { DepthConfigContent } from '@/components/data/DepthConfigCard'
+import { DragonTigerPanel } from '@/components/data/DragonTigerPanel'
 import { PipelineScopeConfig } from '@/components/data/PipelineScopeConfig'
-import { PageSettingsModal, getCardVisibility, getCardOrder, type CardKey } from '@/components/data/PageSettingsModal'
+import { PageSettingsModal, getCardVisibility, getCardOrder, cardGroupOf, DATA_CARD_GROUPS, type CardKey } from '@/components/data/PageSettingsModal'
 import { QuoteConfigCard } from '@/components/data/QuoteConfigCard'
 import { EnrichedSchemaModal } from '@/components/data/SchemaModal'
 import { Skeleton } from '@/components/data/Skeleton'
@@ -273,8 +276,11 @@ export function Data() {
   const hasAdjCap = usableOr('adj_factor', !!tfCaps?.['adj_factor'])
   const hasDailyBatchCap = usableOr('daily', !!tfCaps?.['kline.daily.batch'])
   const hasMinuteCap = usableOr('minute', !!tfCaps?.['kline.minute.batch'])
+  const aShareAuto = prefs.data?.pipeline_pull_a_share ?? true
   const indexAuto = prefs.data?.pipeline_pull_index ?? true
   const etfAuto = prefs.data?.pipeline_pull_etf ?? false
+  const mainlineAuto = prefs.data?.pipeline_mainline_enabled ?? prefs.data?.pipeline_regime_enabled ?? false
+  const depthAuto = prefs.data?.limit_ladder_monitor_enabled ?? false
   // 管道步骤 + 各步能力路由 (路由徽标数据源 = 能力矩阵, 单一权威; 指标为本地计算无路由)
   const pipelineSteps: { label: string; cap?: RouteCapId }[] = [
     { label: '日K', cap: 'daily' },
@@ -340,10 +346,6 @@ export function Data() {
   const statsPending = s?.stats_pending === true
   const hasData = statsPending || !!(s?.instruments?.rows || s?.daily?.rows || s?.etf_daily?.rows || s?.etf_minute?.trading_days || s?.minute?.trading_days)
   const isNoKey = settings.data?.mode === 'none' && !routeProviderDisplay(matrix.data, 'daily')
-  const minuteStats = s?.minute ?? s?.etf_minute
-  const minuteLabel = minuteStats
-    ? `完整 ${minuteStats.full_days ?? 0} 日 · 部分 ${minuteStats.partial_days ?? 0} 日 · 待核实 ${minuteStats.unknown_days ?? minuteStats.trading_days} 日`
-    : undefined
   const indexOverviewStats = s ? {
     rows: 0,
     earliest_date: s.index_daily?.earliest_date ?? s.index_enriched?.earliest_date ?? null,
@@ -359,7 +361,7 @@ export function Data() {
     symbols_covered: s.etf_daily?.symbols_covered ?? s.etf_instruments?.rows ?? 0,
     trading_days: s.etf_daily?.trading_days ?? s.etf_enriched?.trading_days ?? 0,
   } : null
-  const indexOverviewLabel = s ? '日 · 维表 · 日K · 指标' : undefined
+  const indexOverviewLabel = s ? '不复权 · 全量指数' : undefined
   const indexEarliestDate = s?.index_daily?.earliest_date ?? s?.index_enriched?.earliest_date ?? null
   const indexOffsetDays = indexExtendUnit === 'month' ? indexExtendValue * 30 : indexExtendValue * 365
   const indexTargetDate = (() => {
@@ -373,38 +375,49 @@ export function Data() {
     Math.max(30, Math.ceil((Date.now() - indexTargetDate.getTime()) / 86_400_000) + 1),
   )
 
-  const STAGE_CARD: Record<string, string> = {
-    sync_instruments: 'instruments',
-    sync_daily: 'daily',
-    extend_history: 'daily',
-    sync_adj: 'adj_factor',
-    compute_enriched: 'enriched',
-    rebuild_enriched: 'enriched',
-    sync_index: 'index_daily',
-    sync_etf: 'etf_daily',
-    sync_minute: 'minute',
-    extend_minute: 'minute',
-    compute_regime: 'regime',
-    // regime 软失败时入 skipped_stages 的是 'regime'(非 stage 名), 也映射到该卡片
-    regime: 'regime',
+  // 管道阶段 → 画像卡片(一对多: 分钟K阶段同时点亮个股/ETF/指数三张卡)
+  const STAGE_CARDS: Record<string, CardKey[]> = {
+    sync_instruments: ['stock_instruments'],
+    sync_daily: ['stock_daily'],
+    extend_history: ['stock_daily'],
+    sync_adj: ['stock_adj'],
+    compute_enriched: ['stock_enriched'],
+    rebuild_enriched: ['stock_enriched'],
+    sync_index: ['index_daily'],
+    sync_etf: ['etf_daily'],
+    sync_minute: ['stock_minute', 'etf_minute', 'index_minute'],
+    extend_minute: ['stock_minute', 'etf_minute', 'index_minute'],
+    compute_regime: ['regime'],
+    // regime/mainline 软失败时入 skipped_stages 的是阶段名(非 stage 名), 也映射到对应卡片
+    regime: ['regime'],
+    compute_mainline: ['mainline'],
+    mainline: ['mainline'],
   }
-  const activeCard = isRunning && job.data ? STAGE_CARD[job.data.stage] ?? null : null
+  const activeCard = isRunning && job.data
+    ? (STAGE_CARDS[job.data.stage] ?? []).find(k => cardVisible[k]) ?? null
+    : null
 
-  const skippedCards = new Set(
-    (job.data?.result?.skipped_stages ?? [])
-      .map(s => STAGE_CARD[s])
-      .filter(Boolean) as string[]
-  )
+  const skippedCards = new Set<CardKey>()
+  for (const n of job.data?.result?.skipped_stages ?? []) {
+    for (const k of STAGE_CARDS[n] ?? []) skippedCards.add(k)
+  }
 
   const prevStageRef = useRef<string | null>(null)
-  const [doneStages, setDoneStages] = useState<Set<string>>(new Set())
+  const [doneStages, setDoneStages] = useState<Set<CardKey>>(new Set())
   useEffect(() => {
     if (!job.data?.stage) return
     const stage = job.data.stage
     if (stage === prevStageRef.current) return
     const prev = prevStageRef.current
-    if (prev && STAGE_CARD[prev]) {
-      setDoneStages((s) => new Set(s).add(STAGE_CARD[prev]))
+    if (prev) {
+      const keys = STAGE_CARDS[prev]
+      if (keys?.length) {
+        setDoneStages((s) => {
+          const next = new Set(s)
+          for (const k of keys) next.add(k)
+          return next
+        })
+      }
     }
     prevStageRef.current = stage
     qc.invalidateQueries({ queryKey: QK.dataStatus })
@@ -424,81 +437,76 @@ export function Data() {
     })
   }, [])
 
-  // 按卡片 key 渲染对应的 StatCard (顺序由 getCardOrder 控制, 显隐由 cardVisible 控制)
+  // 分钟K覆盖副标签(完整/部分/待核实天数)
+  const minuteSubLabel = (st: { full_days?: number; partial_days?: number; unknown_days?: number; trading_days?: number } | null | undefined) =>
+    st ? `完整 ${st.full_days ?? 0} 日 · 部分 ${st.partial_days ?? 0} 日 · 待核实 ${st.unknown_days ?? st.trading_days} 日` : undefined
+
+  // 按卡片 key 渲染对应的 StatCard (分组由 PAGE 渲染层控制, 顺序由 getCardOrder 控制)
   const renderStatCard = (k: CardKey): React.ReactNode => {
+    const prog = (card: string) => ({
+      active: activeCard === card,
+      done: doneStages.has(card as CardKey),
+      skipped: skippedCards.has(card as CardKey),
+      stagePct: activeCard === card ? (job.data?.stage_pct ?? 0) : 0,
+    })
     switch (k) {
-      case 'instruments':
+      // ── 个股 ──
+      case 'stock_instruments':
         return (
           <StatCard
-            title="个股维表"
-            hint="盘前同步 · 元数据快照"
-            stats={s?.instruments}
-            isInstrument
-            loading={isLoading}
-            active={activeCard === 'instruments'}
-            done={doneStages.has('instruments')}
-            skipped={skippedCards.has('instruments')}
-            stagePct={activeCard === 'instruments' ? (job.data?.stage_pct ?? 0) : 0}
-            tierKey="instruments"
-            capLimits={mergedCaps}
-            auto
-            onShowFields={() => setSchemaTable('instruments')}
+            title="个股维表" hint="盘前同步 · 元数据快照"
+            stats={s?.instruments} isInstrument loading={isLoading}
+            {...prog('stock_instruments')} tierKey="instruments" capLimits={mergedCaps}
+            auto onShowFields={() => setSchemaTable('instruments')}
           />
         )
-      case 'daily':
+      case 'stock_daily':
         return (
           <StatCard
-            title="日 K"
-            hint="增量同步 · 全市场"
-            stats={s?.daily}
-            loading={isLoading}
-            active={activeCard === 'daily'}
-            done={doneStages.has('daily')}
-            skipped={skippedCards.has('daily')}
-            stagePct={activeCard === 'daily' ? (job.data?.stage_pct ?? 0) : 0}
-            tierKey="daily"
-            capLimits={mergedCaps}
+            title="日 K" hint="增量同步 · 全市场"
+            stats={s?.daily} loading={isLoading}
+            {...prog('stock_daily')} tierKey="daily" capLimits={mergedCaps}
             customProvider={routeProviderDisplay(matrix.data, 'daily')}
-            auto
+            auto={aShareAuto}
             onShowFields={() => setSchemaTable('daily')}
             onSettings={hasData ? () => setOpenSettings(v => v === 'daily' ? null : 'daily') : undefined}
             settingsOpen={openSettings === 'daily'}
           />
         )
-      case 'adj_factor':
+      case 'stock_minute':
         return (
           <StatCard
-            title="除权因子"
-            hint="增量同步 · 全市场"
-            stats={s?.adj_factor}
-            loading={isLoading}
-            active={activeCard === 'adj_factor'}
-            done={doneStages.has('adj_factor')}
-            skipped={skippedCards.has('adj_factor')}
-            stagePct={activeCard === 'adj_factor' ? (job.data?.stage_pct ?? 0) : 0}
-            tierKey="adj_factor"
-            capLimits={mergedCaps}
+            title="分钟 K" hint="个股分钟K"
+            stats={s?.minute} loading={isLoading}
+            {...prog('stock_minute')} tierKey="minute" capLimits={mergedCaps}
+            customProvider={routeProviderDisplay(matrix.data, 'minute')}
+            auto={minuteAuto && hasMinuteCap}
+            onShowFields={() => setSchemaTable('minute')}
+            onSettings={hasData ? () => setOpenSettings(v => v === 'minute-stock' ? null : 'minute-stock') : undefined}
+            settingsOpen={openSettings === 'minute-stock'}
+            subLabel={minuteSubLabel(s?.minute)}
+          />
+        )
+      case 'stock_adj':
+        return (
+          <StatCard
+            title="除权因子" hint="增量同步 · 全市场"
+            stats={s?.adj_factor} loading={isLoading}
+            {...prog('stock_adj')} tierKey="adj_factor" capLimits={mergedCaps}
             customProvider={routeProviderDisplay(matrix.data, 'adj_factor')}
-            auto
+            auto={aShareAuto}
             onShowFields={() => setSchemaTable('adj_factor')}
             onSettings={() => setOpenSettings(v => v === 'adj_factor' ? null : 'adj_factor')}
             settingsOpen={openSettings === 'adj_factor'}
           />
         )
-      case 'enriched':
+      case 'stock_enriched':
         return (
           <StatCard
-            title="Enriched"
-            hint="复权 OHLCV + 技术指标"
-            stats={s?.enriched}
-            loading={isLoading}
-            active={activeCard === 'enriched'}
-            done={doneStages.has('enriched')}
-            skipped={skippedCards.has('enriched')}
-            stagePct={activeCard === 'enriched' ? (job.data?.stage_pct ?? 0) : 0}
-            tierKey="enriched"
-            capLimits={mergedCaps}
-            auto
+            title="Enriched" hint="复权 OHLCV + 技术指标"
+            stats={s?.enriched} loading={isLoading}
+            {...prog('stock_enriched')} tierKey="enriched" capLimits={mergedCaps}
+            auto={aShareAuto}
             subLabel={status.data?.indicators_ready === false ? '字段 · 指标计算中…' : '字段 · 指标 · 信号'}
             localBadgeSuffix={`${prefs.data?.enriched_batch_size ?? 1000}只/批`}
             onShowFields={() => setSchemaTable('enriched')}
@@ -506,93 +514,15 @@ export function Data() {
             settingsOpen={openSettings === 'enriched'}
           />
         )
-      case 'index':
-        return (
-          <StatCard
-            title="指数"
-            hint="CN_Index · 独立存储"
-            stats={indexOverviewStats}
-            loading={isLoading}
-            active={activeCard === 'index_daily'}
-            done={doneStages.has('index_daily')}
-            skipped={skippedCards.has('index_daily')}
-            stagePct={activeCard === 'index_daily' ? (job.data?.stage_pct ?? 0) : 0}
-            tierKey="daily"
-            capLimits={mergedCaps}
-            auto={indexAuto}
-            subLabel={indexOverviewLabel}
-            fieldTabs={[
-              { label: '维表', table: 'index_instruments' },
-              { label: '日K', table: 'index_daily' },
-              { label: '指标', table: 'index_enriched' },
-            ] as FieldTab[]}
-            onShowFields={(t) => setSchemaTable(t ?? 'index_daily')}
-            onSettings={hasData ? () => setOpenSettings(v => v === 'index' ? null : 'index') : undefined}
-            settingsOpen={openSettings === 'index'}
-          />
-        )
-      case 'etf':
-        return (
-          <StatCard
-            title="ETF"
-            hint="场内基金 · 独立存储"
-            stats={etfOverviewStats}
-            loading={isLoading}
-            tierKey="etf"
-            capLimits={mergedCaps}
-            customProvider={routeProviderDisplay(matrix.data, 'daily')}
-            active={activeCard === 'etf_daily'}
-            done={doneStages.has('etf_daily')}
-            skipped={skippedCards.has('etf_daily')}
-            stagePct={activeCard === 'etf_daily' ? (job.data?.stage_pct ?? 0) : 0}
-            onPull={() => setOpenSettings('etf')}
-            pullTitle="获取 ETF 日K历史"
-            auto={etfAuto}
-            subLabel="日K · 五档 · 分红"
-            onSettings={() => setOpenSettings('etf')}
-            settingsOpen={openSettings === 'etf'}
-            fieldTabs={[
-              { label: '维表', table: 'etf_instruments' },
-              { label: '日K', table: 'etf_daily' },
-              { label: '指标', table: 'etf_enriched' },
-            ] as FieldTab[]}
-            onShowFields={(t) => setSchemaTable(t ?? 'etf_daily')}
-          />
-        )
-      case 'minute':
-        return (
-          <StatCard
-            title="分钟 K"
-            hint={minuteStats ? `${s?.minute ? '股票' : 'ETF'} · 有数据的天数` : '全市场同步'}
-            stats={minuteStats}
-            loading={isLoading}
-            active={activeCard === 'minute'}
-            done={doneStages.has('minute')}
-            skipped={skippedCards.has('minute')}
-            stagePct={activeCard === 'minute' ? (job.data?.stage_pct ?? 0) : 0}
-            tierKey="minute"
-            capLimits={mergedCaps}
-            customProvider={routeProviderDisplay(matrix.data, 'minute')}
-            auto={minuteAuto}
-            onShowFields={() => setSchemaTable('minute')}
-            onSettings={hasData ? () => setOpenSettings(v => v === 'minute' ? null : 'minute') : undefined}
-            settingsOpen={openSettings === 'minute'}
-            subLabel={minuteLabel}
-          />
-        )
-      case 'financials': {
+      case 'stock_financials': {
         const historicalShareRows = s?.financials?.tables?.shares?.rows ?? 0
         return (
           <StatCard
-            title="财务数据"
-            hint="财报 / 指标 / 历史股本"
+            title="财务数据" hint="财报 / 指标 / 历史股本"
             stats={s?.financials ? { rows: s.financials.rows } : null}
-            loading={isLoading}
-            tierKey="financials"
-            capLimits={mergedCaps}
+            loading={isLoading} tierKey="financials" capLimits={mergedCaps}
             customProvider={routeProviderDisplay(matrix.data, 'financial')}
             subLabel={`历史股本 · ${historicalShareRows.toLocaleString()} 条`}
-            // 财务不在盘后管道内, 顶部「立即同步」不含它 —— 给出独立的拉取入口
             onPull={() => setOpenSettings(v => v === 'financial-sync' ? null : 'financial-sync')}
             pullTitle="手动拉取财务数据"
             onSettings={hasData ? () => setOpenSettings(v => v === 'financials' ? null : 'financials') : undefined}
@@ -600,23 +530,166 @@ export function Data() {
           />
         )
       }
+      // ── 指数 ──
+      case 'index_instruments':
+        return (
+          <StatCard
+            title="指数维表" hint="CN_Index · 盘后管道同步"
+            stats={s?.index_instruments} isInstrument loading={isLoading}
+            {...prog('index_instruments')} tierKey="instruments" capLimits={mergedCaps}
+            auto={indexAuto}
+            onShowFields={() => setSchemaTable('index_instruments')}
+          />
+        )
+      case 'index_daily':
+        return (
+          <StatCard
+            title="日 K" hint="指数日K · 不复权"
+            stats={indexOverviewStats} loading={isLoading}
+            {...prog('index_daily')} tierKey="daily" capLimits={mergedCaps}
+            customProvider={routeProviderDisplay(matrix.data, 'daily')}
+            auto={indexAuto}
+            subLabel={indexOverviewLabel}
+            onShowFields={() => setSchemaTable('index_daily')}
+            onSettings={hasData ? () => setOpenSettings(v => v === 'index' ? null : 'index') : undefined}
+            settingsOpen={openSettings === 'index'}
+          />
+        )
+      case 'index_minute':
+        return (
+          <StatCard
+            title="分钟 K" hint="指数分钟K · 自选范围"
+            stats={s?.index_minute} loading={isLoading}
+            {...prog('index_minute')} tierKey="minute" capLimits={mergedCaps}
+            customProvider={routeProviderDisplay(matrix.data, 'minute')}
+            auto={minuteAuto && hasMinuteCap}
+            onShowFields={() => setSchemaTable('index_minute')}
+            onSettings={hasData ? () => setOpenSettings(v => v === 'minute-index' ? null : 'minute-index') : undefined}
+            settingsOpen={openSettings === 'minute-index'}
+            subLabel={minuteSubLabel(s?.index_minute)}
+          />
+        )
+      case 'index_enriched':
+        return (
+          <StatCard
+            title="Enriched" hint="指数技术指标 · 不复权"
+            stats={s?.index_enriched} loading={isLoading}
+            {...prog('index_enriched')} tierKey="enriched" capLimits={mergedCaps}
+            auto={indexAuto}
+            onShowFields={() => setSchemaTable('index_enriched')}
+          />
+        )
+      // ── ETF ──
+      case 'etf_instruments':
+        return (
+          <StatCard
+            title="ETF 维表" hint="场内基金元数据"
+            stats={s?.etf_instruments} isInstrument loading={isLoading}
+            tierKey="instruments" capLimits={mergedCaps}
+            auto={etfAuto}
+            onShowFields={() => setSchemaTable('etf_instruments')}
+          />
+        )
+      case 'etf_daily':
+        return (
+          <StatCard
+            title="日 K" hint="ETF 日K · 原始价"
+            stats={etfOverviewStats} loading={isLoading}
+            {...prog('etf_daily')} tierKey="etf" capLimits={mergedCaps}
+            customProvider={routeProviderDisplay(matrix.data, 'daily')}
+            auto={etfAuto}
+            subLabel="原始价 · 前复权见 Enriched"
+            onShowFields={() => setSchemaTable('etf_daily')}
+            onSettings={() => setOpenSettings('etf')}
+            settingsOpen={openSettings === 'etf'}
+          />
+        )
+      case 'etf_minute':
+        return (
+          <StatCard
+            title="分钟 K" hint="ETF 分钟K · 自选范围"
+            stats={s?.etf_minute} loading={isLoading}
+            {...prog('etf_minute')} tierKey="minute" capLimits={mergedCaps}
+            customProvider={routeProviderDisplay(matrix.data, 'minute')}
+            auto={minuteAuto && hasMinuteCap}
+            onShowFields={() => setSchemaTable('etf_minute')}
+            onSettings={hasData ? () => setOpenSettings(v => v === 'minute-etf' ? null : 'minute-etf') : undefined}
+            settingsOpen={openSettings === 'minute-etf'}
+            subLabel={minuteSubLabel(s?.etf_minute)}
+          />
+        )
+      case 'etf_adj':
+        return (
+          <StatCard
+            title="除权因子" hint="ETF 分红/拆分复权"
+            stats={s?.etf_adj_factor} loading={isLoading}
+            tierKey="adj_factor" capLimits={mergedCaps}
+            auto={etfAuto}
+            onShowFields={() => setSchemaTable('etf_adj_factor')}
+            onSettings={() => setOpenSettings('etf')}
+            settingsOpen={openSettings === 'etf'}
+          />
+        )
+      case 'etf_enriched':
+        return (
+          <StatCard
+            title="Enriched" hint="ETF 前复权价 + 指标"
+            stats={s?.etf_enriched} loading={isLoading}
+            {...prog('etf_enriched')} tierKey="enriched" capLimits={mergedCaps}
+            auto={etfAuto}
+            subLabel="前复权 OHLCV · 指标 · 信号"
+            onShowFields={() => setSchemaTable('etf_enriched')}
+            onSettings={() => setOpenSettings('etf')}
+            settingsOpen={openSettings === 'etf'}
+          />
+        )
+      // ── 扩展 ──
       case 'regime':
         return (
           <StatCard
-            title="市场环境"
-            hint="每日环境状态 · 本地计算"
+            title="市场环境" hint="每日环境状态 · 本地计算"
             stats={regimeCoverage.data ?? null}
             loading={regimeCoverage.isLoading}
-            active={activeCard === 'regime'}
-            done={doneStages.has('regime')}
-            skipped={skippedCards.has('regime')}
-            stagePct={activeCard === 'regime' ? (job.data?.stage_pct ?? 0) : 0}
-            tierKey="regime"
-            capLimits={mergedCaps}
+            {...prog('regime')} tierKey="regime" capLimits={mergedCaps}
             auto={prefs.data?.pipeline_regime_enabled === true}
             subLabel="状态 · 综合分 · 指标"
             onSettings={hasData ? () => setOpenSettings(v => v === 'regime' ? null : 'regime') : undefined}
             settingsOpen={openSettings === 'regime'}
+          />
+        )
+      case 'mainline':
+        return (
+          <StatCard
+            title="市场主线" hint="概念/行业涨停梯队 · 本地聚合"
+            stats={s?.mainline} loading={isLoading}
+            {...prog('mainline')} tierKey="mainline" capLimits={mergedCaps}
+            auto={mainlineAuto}
+            subLabel="概念 + 行业双榜"
+            onSettings={hasData ? () => setOpenSettings(v => v === 'mainline' ? null : 'mainline') : undefined}
+            settingsOpen={openSettings === 'mainline'}
+          />
+        )
+      case 'depth5':
+        return (
+          <StatCard
+            title="五档盘口" hint="sealed 真假涨停 · 盘后定版"
+            stats={s?.depth5} loading={isLoading}
+            tierKey="depth5" capLimits={mergedCaps}
+            auto={depthAuto}
+            subLabel="连板梯队真假封板判定"
+            onSettings={hasData ? () => setOpenSettings(v => v === 'depth5' ? null : 'depth5') : undefined}
+            settingsOpen={openSettings === 'depth5'}
+          />
+        )
+      case 'dragon_tiger':
+        return (
+          <StatCard
+            title="龙虎榜" hint="三榜 · fuyao 按日缓存"
+            stats={s?.dragon_tiger} loading={isLoading}
+            tierKey="dragon_tiger" capLimits={mergedCaps}
+            subLabel="全榜 · 机构 · 游资"
+            onSettings={hasData ? () => setOpenSettings(v => v === 'dragon_tiger' ? null : 'dragon_tiger') : undefined}
+            settingsOpen={openSettings === 'dragon_tiger'}
           />
         )
       default:
@@ -718,7 +791,7 @@ export function Data() {
         }
       />
 
-      <div className="mx-auto px-8 py-6 space-y-6 max-w-7xl">
+      <div className="mx-auto px-8 py-6 space-y-6 max-w-[1600px]">
         {/* 无 Key 提示 —— 非阻断: 历史日K走免费通道, 实时等能力取决于所选数据源 */}
         {isNoKey && (
           <div className="flex items-center gap-2 rounded-card border border-border bg-elevated/40 px-3 py-2 text-xs">
@@ -979,19 +1052,36 @@ export function Data() {
               <Upload className="h-3.5 w-3.5" />导入扩展配置
             </button>
           </div>
-          <div className="mt-3 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-4 items-stretch">
-            {getCardOrder().filter(k => cardVisible[k]).map((k: CardKey) => (
-              <Fragment key={k}>{renderStatCard(k)}</Fragment>
-            ))}
-            {(extConfigs.data?.items ?? []).map((ext) => (
-              <ExtDataStatCard
-                key={ext.id}
-                config={ext}
-                onDelete={() => deleteExt.mutate(ext.id)}
-                deleting={deleteExt.isPending}
-                onEdit={() => setEditingExt(ext)}
-              />
-            ))}
+          <div className="mt-3 space-y-6">
+            {DATA_CARD_GROUPS.map((group) => {
+              const keys = getCardOrder().filter(k => cardGroupOf(k) === group.key && cardVisible[k])
+              const extCards = group.key === 'ext'
+                ? (extConfigs.data?.items ?? []).map((ext) => (
+                    <ExtDataStatCard
+                      key={ext.id}
+                      config={ext}
+                      onDelete={() => deleteExt.mutate(ext.id)}
+                      deleting={deleteExt.isPending}
+                      onEdit={() => setEditingExt(ext)}
+                    />
+                  ))
+                : null
+              if (!keys.length && !extCards?.length) return null
+              return (
+                <div key={group.key}>
+                  <div className="flex items-center gap-3">
+                    <span className="text-xs font-medium text-secondary shrink-0">{group.label}</span>
+                    <div className="h-px flex-1 bg-border/60" />
+                  </div>
+                  <div className="mt-3 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-4 items-stretch">
+                    {keys.map((k) => (
+                      <Fragment key={k}>{renderStatCard(k)}</Fragment>
+                    ))}
+                    {extCards}
+                  </div>
+                </div>
+              )
+            })}
           </div>
         </div>
 
@@ -1130,6 +1220,21 @@ export function Data() {
         {openSettings === 'regime' && (
           <SettingsModal title="市场环境 · 计算设置" onClose={() => setOpenSettings(null)}>
             <RegimeConfigCard />
+          </SettingsModal>
+        )}
+        {openSettings === 'mainline' && (
+          <SettingsModal title="市场主线 · 计算设置" onClose={() => setOpenSettings(null)}>
+            <MainlineConfigCard />
+          </SettingsModal>
+        )}
+        {openSettings === 'depth5' && (
+          <SettingsModal title="五档盘口 · sealed 定版设置" onClose={() => setOpenSettings(null)}>
+            <DepthConfigContent />
+          </SettingsModal>
+        )}
+        {openSettings === 'dragon_tiger' && (
+          <SettingsModal title="龙虎榜 · 数据拉取" onClose={() => setOpenSettings(null)}>
+            <DragonTigerPanel />
           </SettingsModal>
         )}
       </AnimatePresence>
@@ -1271,11 +1376,16 @@ export function Data() {
       </AnimatePresence>
 
       <AnimatePresence>
-        {openSettings === 'minute' && (
-          <SettingsModal title="分钟 K · 同步设置" width="max-w-4xl" contentClassName="flex min-h-0 flex-1 flex-col overflow-hidden" onClose={() => setOpenSettings(null)}>
-            <MinuteSyncConfig hasCap={hasMinuteCap} onClose={() => setOpenSettings(null)} onJobStart={(jobId) => { setActiveJobId(jobId); setOpenSettings(null) }} />
-          </SettingsModal>
-        )}
+        {(['minute-stock', 'minute-etf', 'minute-index'] as const).map(key => {
+          if (openSettings !== key) return null
+          const asset = key === 'minute-stock' ? 'stock' : key === 'minute-etf' ? 'etf' : 'index'
+          const label = asset === 'stock' ? '个股' : asset === 'etf' ? 'ETF' : '指数'
+          return (
+            <SettingsModal key={key} title={`${label}分钟 K · 同步设置`} width="max-w-4xl" contentClassName="flex min-h-0 flex-1 flex-col overflow-hidden" onClose={() => setOpenSettings(null)}>
+              <MinuteSyncConfig asset={asset} hasCap={hasMinuteCap} onClose={() => setOpenSettings(null)} onJobStart={(jobId) => { setActiveJobId(jobId); setOpenSettings(null) }} />
+            </SettingsModal>
+          )
+        })}
       </AnimatePresence>
 
       <AnimatePresence>

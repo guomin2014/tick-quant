@@ -1478,6 +1478,10 @@ async def sync_minute(request: Request):
             raise HTTPException(status_code=400, detail="开始日期须早于或等于结束日期，结束日期最晚为今天")
         date_range = (start, end)
 
+    scope_asset = body.get("asset_type")
+    if scope_asset is not None and scope_asset not in ("stock", "etf", "index"):
+        raise HTTPException(status_code=400, detail="asset_type 必须为 stock/etf/index")
+
     quotes = getattr(request.app.state, "quote_service", None)
     return await trigger_minute_sync(
         request.app.state.repo,
@@ -1485,6 +1489,7 @@ async def sync_minute(request: Request):
         override_days=body.get("days"),
         extend_flag=body.get("extend"),
         date_range=date_range,
+        scope_asset=scope_asset,
         on_minute_updated=quotes.notify_data_updated if date_range is not None and quotes is not None else None,
     )
 
@@ -1492,7 +1497,8 @@ async def sync_minute(request: Request):
 @router.post("/repair_minute_gaps")
 async def repair_minute_gaps(request: Request, body: dict):
     """定向批量补拉缺口标的, 返回现有管道任务 ID; 不承诺源窗口外的缺口可补齐。"""
-    repair_targets: dict[date, list[str]] = {}
+    repair_targets: dict[date, dict[str, list[str]]] = {}
+    repo = request.app.state.repo
     if "targets" in body:
         targets = body["targets"]
         if "symbols" in body or not isinstance(targets, list) or not 1 <= len(targets) <= minute_gaps.MAX_GAP_ROWS:
@@ -1508,9 +1514,14 @@ async def repair_minute_gaps(request: Request, body: dict):
                 raise HTTPException(status_code=400, detail="缺口日期必须为 YYYY-MM-DD") from None
             if day.isoformat() != value or day > today:
                 raise HTTPException(status_code=400, detail="缺口日期必须为 YYYY-MM-DD 且不能在未来")
-            repair_targets.setdefault(day, []).append(target["symbol"].strip())
-        repair_targets = {day: list(dict.fromkeys(group)) for day, group in repair_targets.items()}
-        symbols = [s for group in repair_targets.values() for s in group]
+            # 资产类型以服务端维表解析为准, 允许混合资产 (体检 all 模式的合并清单)
+            asset = repo.resolve_asset_type(target["symbol"].strip())
+            if asset not in ("stock", "etf", "index"):
+                raise HTTPException(status_code=400, detail="缺口标的资产类型不可识别")
+            group = repair_targets.setdefault(day, {}).setdefault(asset, [])
+            if target["symbol"].strip() not in group:
+                group.append(target["symbol"].strip())
+        symbols = [s for assets in repair_targets.values() for group in assets.values() for s in group]
     else:
         # 兼容旧客户端只按标的补拉最近窗口。
         symbols = body.get("symbols")
@@ -1519,20 +1530,19 @@ async def repair_minute_gaps(request: Request, body: dict):
     if any(not isinstance(symbol, str) or not symbol.strip() for symbol in symbols):
         raise HTTPException(status_code=400, detail="标的代码必须是非空字符串")
     symbols = list(dict.fromkeys(symbol.strip() for symbol in symbols))
-    repo = request.app.state.repo
     asset = body.get("asset_type", "stock")
-    if asset not in ("stock", "etf") or any(repo.resolve_asset_type(symbol) != asset for symbol in symbols):
-        raise HTTPException(status_code=400, detail="请分开补拉股票和 ETF，并核对标的列表与资产类型")
+    if "targets" not in body and (asset not in ("stock", "etf", "index") or any(repo.resolve_asset_type(symbol) != asset for symbol in symbols)):
+        raise HTTPException(status_code=400, detail="请核对标的列表与资产类型")
     return await trigger_minute_sync(
         repo, request.app.state.capabilities, override_days=10, repair_symbols=symbols,
-        repair_targets=repair_targets or None, repair_asset=asset,
+        repair_targets=repair_targets or None, repair_asset=asset if "targets" not in body else "stock",
         on_minute_updated=getattr(getattr(request.app.state, "quote_service", None), "notify_data_updated", None),
     )
 
 
 @router.post("/reload_minute_day")
 async def reload_minute_day(request: Request, body: dict):
-    """按交易日重拉指定股票和 ETF，补缺并更新源返回的分钟。
+    """按交易日重拉指定股票、ETF 和指数，补缺并更新源返回的分钟。
 
     symbols 非空 = 显式标的列表; 为空时按全局「拉取模式」偏好
     (minute_reload_mode) 解析全市场标的池 (full=当日日线全部标的,
@@ -1553,12 +1563,12 @@ async def reload_minute_day(request: Request, body: dict):
     groups: dict[str, list[str]] = {}
     if symbols:
         if any(not isinstance(symbol, str) or not symbol.strip() for symbol in symbols):
-            raise HTTPException(status_code=400, detail="请输入股票或 ETF 代码")
+            raise HTTPException(status_code=400, detail="请输入股票、ETF 或指数代码")
         _reject_over_limit(symbols, "minute")
         for symbol in dict.fromkeys(value.strip().upper() for value in symbols):
             asset = repo.resolve_asset_type(symbol)
-            if asset not in {"stock", "etf"}:
-                raise HTTPException(status_code=400, detail="按日重拉仅支持股票和 ETF")
+            if asset not in {"stock", "etf", "index"}:
+                raise HTTPException(status_code=400, detail="按日重拉支持股票、ETF 和指数")
             groups.setdefault(asset, []).append(symbol)
     else:
         # 代码留空 = 全市场重拉, 范围由全局「拉取模式」偏好决定
@@ -1572,6 +1582,7 @@ async def reload_minute_day(request: Request, body: dict):
         groups = minute_gaps.reload_scope_symbols(
             repo.store.data_dir, day.isoformat(), mode,
             today=cn_today(), now_hm=(now.hour, now.minute),
+            tracked={a: _minute_gaps_tracked(repo, a, None) for a in ("stock", "etf", "index")},
         )
         if not groups:
             raise HTTPException(status_code=400, detail="该交易日没有符合重拉条件的标的")
@@ -1584,10 +1595,11 @@ async def reload_minute_day(request: Request, body: dict):
 
 async def trigger_minute_sync(
     repo, capset, *, override_days=None, extend_flag=None, repair_symbols: list[str] | None = None,
-    repair_targets: dict[date, list[str]] | None = None,
-    repair_asset: Literal["stock", "etf"] = "stock",
+    repair_targets: dict[date, dict[str, list[str]]] | None = None,
+    repair_asset: Literal["stock", "etf", "index"] = "stock",
     reload_target: tuple[date, dict[kline_sync.AssetType, list[str]]] | None = None,
     date_range: tuple[date, date] | None = None,
+    scope_asset: Literal["stock", "etf", "index"] | None = None,
     on_minute_updated: Callable[[str], None] | None = None,
 ) -> dict:
     """分钟同步、缺口补拉和按日重拉共用任务容量、进度和取消机制。"""
@@ -1633,26 +1645,36 @@ async def trigger_minute_sync(
             elif repair_symbols is not None:
                 universe = repair_symbols
             else:
-                # 标的池 = instruments 维表 + 自选 (单一来源, 不拉 CN_Equity_A/SW1 池)
-                all_symbols = set(get_pool("watchlist"))
-                inst_path = repo.store.data_dir / "instruments" / "instruments.parquet"
-                if inst_path.exists():
-                    try:
-                        import polars as pl
-                        inst = pl.read_parquet(inst_path, glob=False, columns=["symbol"])
-                        all_symbols.update(inst["symbol"].to_list())
-                    except Exception:  # noqa: BLE001
-                        pass
-                # 指数分钟K落独立 kline_index_minute 分区 (sync_and_persist_minute 按维表分流),
-                # 自选里的指数随全市场分钟同步一起补齐, 不再剔除。
-                universe = sorted(all_symbols)
+                if scope_asset in ("etf", "index"):
+                    # 资产面板的范围补拉只覆盖该资产的体检期望集 (指数=固定核心,
+                    # ETF=自选∩ETF维表), 不拉全市场个股。
+                    tracked = _minute_gaps_tracked(repo, scope_asset, None)
+                    universe = sorted(tracked) if tracked else []
+                else:
+                    # 标的池 = instruments 维表 + 自选 (单一来源, 不拉 CN_Equity_A/SW1 池)
+                    all_symbols = set(get_pool("watchlist"))
+                    inst_path = repo.store.data_dir / "instruments" / "instruments.parquet"
+                    if inst_path.exists():
+                        try:
+                            import polars as pl
+                            inst = pl.read_parquet(inst_path, glob=False, columns=["symbol"])
+                            all_symbols.update(inst["symbol"].to_list())
+                        except Exception:  # noqa: BLE001
+                            pass
+                    # 指数分钟K落独立 kline_index_minute 分区 (sync_and_persist_minute 按维表分流),
+                    # 自选里的指数随全市场分钟同步一起补齐, 不再剔除。
+                    # 另固定并入核心指数, 与盘后管道分钟标的池和体检期望集口径一致。
+                    from app.services.index_const import CORE_INDEX_SYMBOLS
+                    index_set = repo.get_index_symbol_set()
+                    all_symbols.update(s for s in CORE_INDEX_SYMBOLS if s in index_set)
+                    universe = sorted(all_symbols)
             range_label = f"{date_range[0]} 至 {date_range[1]}" if date_range is not None else ""
             if date_range is not None and not universe:
                 raise ValueError("分钟 K 标的池为空，请先同步标的列表")
             prefix = f"{range_label} · " if range_label else ""
             progress("sync_minute", 10, f"{prefix}标的池 {len(universe)} 只")
 
-            group_count = len(repair_targets) if repair_targets else 1
+            group_count = sum(len(assets) for assets in repair_targets.values()) if repair_targets else 1
 
             def _on_chunk(done: int, total: int, seg_label: str, *, group_index: int = 0) -> None:
                 # 进度映射: 10% (标的池解析完) → 95%, 留 5% 给写入+刷新
@@ -1669,7 +1691,8 @@ async def trigger_minute_sync(
                     f"核对分钟覆盖 {index}/{total} 个分区", skip_log=True,
                 )
 
-            repair_table = "kline_etf_minute" if repair_asset == "etf" else "kline_minute"
+            repair_table = kline_sync.minute_table_for(repair_asset)
+            repair_tables: set[str] = set()
 
             def _run():
                 from app.jobs.daily_pipeline import _refresh_single_view
@@ -1686,18 +1709,23 @@ async def trigger_minute_sync(
                         added = remaining = 0
                         repair_audit = kline_sync.MinuteAudit()
                         source = kline_sync.minute_source_stamp()
-                        for group_index, (day, group) in enumerate(repair_targets.items()):
-                            on_chunk = partial(_on_chunk, group_index=group_index)
-                            on_chunk(0, 1, day.isoformat())
-                            added += kline_sync.sync_and_persist_minute(
-                                group, repo, capset, repair_date=day, asset_type=repair_asset, on_chunk_done=on_chunk,
-                                expected_source=source, audit=repair_audit, on_updated=on_minute_updated,
-                            )
-                            remaining += minute_gaps.count_remaining_gaps(
-                                repo.store.data_dir / repair_table, day, group, cn_now(),
-                            )
+                        group_index = 0
+                        for day, by_asset in repair_targets.items():
+                            for asset, group in by_asset.items():
+                                on_chunk = partial(_on_chunk, group_index=group_index)
+                                group_index += 1
+                                on_chunk(0, 1, day.isoformat())
+                                added += kline_sync.sync_and_persist_minute(
+                                    group, repo, capset, repair_date=day, asset_type=asset, on_chunk_done=on_chunk,
+                                    expected_source=source, audit=repair_audit, on_updated=on_minute_updated,
+                                )
+                                table = kline_sync.minute_table_for(asset)
+                                repair_tables.add(table)
+                                remaining += minute_gaps.count_remaining_gaps(
+                                    repo.store.data_dir / table, day, group, cn_now(),
+                                )
                         return {"minute_rows": added, "remaining_gaps": remaining,
-                                "requested_gaps": sum(map(len, repair_targets.values())),
+                                "requested_gaps": sum(len(g) for assets in repair_targets.values() for g in assets.values()),
                                 **({"minute_rejected": repair_audit.rejected} if repair_audit.rejected else {})}
                     audit = kline_sync.MinuteAudit()
                     if date_range is not None:
@@ -1722,7 +1750,8 @@ async def trigger_minute_sync(
                 finally:
                     if repair_symbols is not None:
                         # 补拉分块已写入的数据在失败/取消后也要可见, 刷新仍占用原执行槽。
-                        _refresh_single_view(repo, repair_table)
+                        for table in repair_tables or {repair_table}:
+                            _refresh_single_view(repo, table)
 
             result = await loop.run_in_executor(_long_task_executor, run_with_capacity, job_id, _run)
             if not explicit_request:
@@ -1829,14 +1858,137 @@ async def sync_minute_single(request: Request, body: dict):
     return {"status": "ok", "symbol": symbol, "rows": written}
 
 
+_MINUTE_GAP_ASSETS = ("stock", "etf", "index")
+
+
+def _minute_gaps_tracked(repo, asset: str, symbols: str | None) -> set[str] | None:
+    """ETF/指数分钟K只同步自选范围, 体检期望集合同步收窄到自选 ∩ 资产维表。"""
+    if symbols or asset == "stock":
+        return None
+    from app.tickflow.pools import get_pool
+
+    if asset == "etf":
+        return set(get_pool("watchlist")) & repo.get_etf_symbol_set()
+    if asset == "index":
+        # 指数分钟K固定覆盖核心指数 (产品级固定清单, 见 index_const), 不随自选变化
+        from app.services.index_const import CORE_INDEX_SYMBOLS
+        return set(CORE_INDEX_SYMBOLS) & repo.get_index_symbol_set()
+    return None
+
+
+def _scan_minute_gaps_asset(repo, asset: str, *, symbols, dates, limit: int, deep: bool, now,
+                            date_from: str | None = None, date_to: str | None = None) -> dict:
+    from app.services.minute_gaps import scan_minute_coverage_deep, scan_minute_gaps
+
+    minute_dir = repo.store.data_dir / kline_sync.minute_table_for(asset)
+    if deep:
+        # 深度模式不支持 symbols/dates 过滤, 但 ETF/指数仍按自选范围收窄期望集
+        return scan_minute_coverage_deep(
+            minute_dir, today=cn_today(), now_hm=(now.hour, now.minute), limit=limit,
+            tracked=_minute_gaps_tracked(repo, asset, None),
+            date_from=date_from, date_to=date_to,
+        )
+    return scan_minute_gaps(
+        minute_dir,
+        tracked=_minute_gaps_tracked(repo, asset, symbols),
+        today=cn_today(),
+        now_hm=(now.hour, now.minute),
+        symbols=[s.strip() for s in symbols.split(",") if s.strip()] if symbols else None,
+        dates=[d.strip() for d in dates.split(",") if d.strip()] if dates else None,
+        limit=limit,
+        date_from=date_from, date_to=date_to,
+    )
+
+
+_DAY_STATUS_RANK = {"ok": 0, "incomplete": 1, "missing": 2}
+
+
+def _merge_minute_gap_reports(reports: list[tuple[str, dict]], limit: int) -> dict:
+    """合并多资产体检结果 (asset_type=all):
+
+    - gaps 行附 asset_type; summary_by_date 按日汇总;
+    - days (深度模式) 按日合并, 数值求和, 状态取最差;
+    - scanned_dates 各资产交易日历一致, 取最大值; scanned_symbols 求和。
+    """
+    gaps: list[dict] = []
+    summary: dict[str, dict] = {}
+    days_by_date: dict[str, dict] = {}
+    per_asset: dict[str, dict] = {}
+    complete: set[str] = set()
+    scanned_dates = scanned_symbols = inactive = 0
+    truncated = False
+    mode = None
+    rng_from = rng_to = None
+    for asset, res in reports:
+        per_asset[asset] = {
+            "scanned_dates": res.get("scanned_dates") or 0,
+            "scanned_symbols": res.get("scanned_symbols") or 0,
+        }
+        scanned_dates = max(scanned_dates, res.get("scanned_dates") or 0)
+        scanned_symbols += res.get("scanned_symbols") or 0
+        inactive += res.get("inactive_symbol_days") or 0
+        complete.update(res.get("complete_dates") or [])
+        truncated = truncated or bool(res.get("truncated"))
+        mode = res.get("mode") or mode
+        rng = res.get("range")
+        if rng:
+            rng_from = rng["from"] if rng_from is None else min(rng_from, rng["from"])
+            rng_to = rng["to"] if rng_to is None else max(rng_to, rng["to"])
+        for row in res.get("gaps") or []:
+            row = dict(row)
+            row["asset_type"] = asset
+            gaps.append(row)
+        for cell in res.get("summary_by_date") or []:
+            c = summary.setdefault(cell["date"], {
+                "date": cell["date"], "gap_symbols": 0, "missing_bars": 0,
+                "expected_bars": cell.get("expected_bars") or 0,
+            })
+            c["gap_symbols"] += cell.get("gap_symbols") or 0
+            c["missing_bars"] += cell.get("missing_bars") or 0
+            c["expected_bars"] = max(c["expected_bars"], cell.get("expected_bars") or 0)
+        for d in res.get("days") or []:
+            e = days_by_date.get(d["date"])
+            if e is None:
+                days_by_date[d["date"]] = dict(d)
+                continue
+            if _DAY_STATUS_RANK.get(d["status"], 0) > _DAY_STATUS_RANK.get(e["status"], 0):
+                e["status"] = d["status"]
+            for f in ("daily_active", "minute_symbols", "absent", "incomplete_symbols", "missing_bars"):
+                ev, dv = e.get(f), d.get(f)
+                e[f] = None if ev is None and dv is None else (ev or 0) + (dv or 0)
+    gaps.sort(key=lambda r: (r["date"], r["symbol"]))
+    if len(gaps) > limit:
+        gaps = gaps[:limit]
+        truncated = True
+    out: dict = {
+        "status": "ok",
+        "scanned_dates": scanned_dates,
+        "scanned_symbols": scanned_symbols,
+        "inactive_symbol_days": inactive,
+        "complete_dates": sorted(complete),
+        "gaps": gaps,
+        "summary_by_date": sorted(summary.values(), key=lambda c: c["date"]),
+        "truncated": truncated,
+        "limit": limit,
+        "per_asset": per_asset,
+    }
+    if mode == "deep":
+        out["mode"] = "deep"
+        out["range"] = {"from": rng_from, "to": rng_to} if rng_from else None
+        out["days"] = [days_by_date[k] for k in sorted(days_by_date)]
+    return out
+
+
 @router.get("/minute-gaps")
 def get_minute_gaps(
     request: Request,
     symbols: str | None = Query(None, description="逗号分隔, 只看这些标的"),
     dates: str | None = Query(None, description="逗号分隔 YYYY-MM-DD, 只看这些交易日"),
     limit: int = Query(500, ge=1, le=2000, description="最多返回的缺口行数"),
-    asset_type: Literal["stock", "etf"] = "stock",
-    deep: bool = Query(False, description="深度体检: 从分钟K首日到最新日线日逐日核对覆盖"),
+    asset_type: Literal["stock", "etf", "index", "all"] = "stock",
+    deep: bool = Query(False, description="深度体检: 按日线分区逐日核对分钟覆盖"),
+    date_from: str | None = Query(None, description="体检起始日 YYYY-MM-DD (含)"),
+    date_to: str | None = Query(None, description="体检结束日 YYYY-MM-DD (含)"),
 ):
     """分钟数据缺口体检: 列出本地分区中分钟 K 不完整的 (标的, 交易日)。
 
@@ -1844,65 +1996,51 @@ def get_minute_gaps(
     缺口补不回来, 盲目补拉会白等且返回空。前端据此展示残缺清单并标注
     「可补 / 超出源窗口」, 避免用户误以为「同步完成 = 数据完整」。
 
-    deep=true 时改用覆盖口径: 以日线活跃标的为期望集合, 分钟分区缺失或
-    大面积缺席的交易日也记为异常 (响应附 days 逐日明细); symbols/dates/
-    tracked 过滤不适用于深度模式。
-    """
-    from app.services.minute_gaps import scan_minute_coverage_deep, scan_minute_gaps
+    asset_type=all 时合并扫描个股/ETF/指数三个分钟分区, gaps 行附 asset_type;
+    指数分钟K仅覆盖自选指数 (与同步口径一致)。
 
+    deep=true 时改用覆盖口径: 以日线活跃标的为期望集合, 分钟分区缺失或
+    大面积缺席的交易日也记为异常 (响应附 days 逐日明细), 扫描范围为日线
+    分区全区间; symbols/dates 过滤不适用于深度模式, 但 ETF/指数期望集
+    仍按自选范围收窄 (与同步口径一致)。
+    """
     repo = request.app.state.repo
     now = cn_now()
-    minute_dir = repo.store.data_dir / ("kline_etf_minute" if asset_type == "etf" else "kline_minute")
-    if deep:
-        result = scan_minute_coverage_deep(
-            minute_dir, today=cn_today(), now_hm=(now.hour, now.minute), limit=limit,
-        )
+    for value, label in ((date_from, "date_from"), (date_to, "date_to")):
+        if value is not None:
+            try:
+                parsed = date.fromisoformat(value)
+            except (TypeError, ValueError):
+                raise HTTPException(status_code=400, detail=f"{label} 必须为 YYYY-MM-DD") from None
+            if parsed.isoformat() != value:
+                raise HTTPException(status_code=400, detail=f"{label} 必须为 YYYY-MM-DD")
+    if date_from and date_to and date_from > date_to:
+        raise HTTPException(status_code=400, detail="date_from 不能晚于 date_to")
+    assets = _MINUTE_GAP_ASSETS if asset_type == "all" else (asset_type,)
+    reports = [
+        (asset, _scan_minute_gaps_asset(repo, asset, symbols=symbols, dates=dates, limit=limit, deep=deep, now=now,
+                                        date_from=date_from, date_to=date_to))
+        for asset in assets
+    ]
+    if len(reports) == 1:
+        asset, result = reports[0]
+        for row in result.get("gaps") or []:
+            row["asset_type"] = asset
     else:
-        tracked = None
-        if asset_type == "etf" and not symbols:
-            from app.tickflow.pools import get_pool
-
-            tracked = set(get_pool("watchlist")) & repo.get_etf_symbol_set()
-        result = scan_minute_gaps(
-            minute_dir,
-            tracked=tracked,
-            today=cn_today(),
-            now_hm=(now.hour, now.minute),
-            symbols=[s.strip() for s in symbols.split(",") if s.strip()] if symbols else None,
-            dates=[d.strip() for d in dates.split(",") if d.strip()] if dates else None,
-            limit=limit,
-        )
+        result = _merge_minute_gap_reports(reports, limit)
     if not symbols:
         from app.api.data import invalidate_data_cache
 
-        invalidate_data_cache("minute")
+        for asset in assets:
+            invalidate_data_cache({"stock": "minute", "etf": "etf_minute", "index": "index_minute"}[asset])
     return result
 
 
-@router.get("/minute-gap-day")
-def get_minute_gap_day(
-    request: Request,
-    date: str = Query(..., description="交易日 YYYY-MM-DD"),
-    asset_type: Literal["stock", "etf"] = "stock",
-    limit: int = Query(500, ge=1, le=2000, description="absent/incomplete 各自最多返回的标的数"),
-):
-    """深度体检单日明细: 该交易日缺席 (日线活跃但分钟无数据) 与不完整标的列表。
+def _enrich_minute_gap_day(repo, asset: str, result: dict, date: str) -> dict:
+    """单资产单日明细补齐名称 / 日K存在性 / 资产标签 (absent 由纯代码升级为明细行)。"""
+    from app.services.minute_gaps import daily_dir_for, daily_symbols
 
-    与 /minute-gaps?deep=true 同一判定口径, 供前端逐日「查看详情」;
-    只读本地分区, 不触发补拉。
-    """
-    from app.services.minute_gaps import daily_dir_for, daily_symbols, scan_minute_gap_day
-
-    repo = request.app.state.repo
-    now = cn_now()
-    minute_dir = repo.store.data_dir / ("kline_etf_minute" if asset_type == "etf" else "kline_minute")
-    result = scan_minute_gap_day(
-        minute_dir, date, today=cn_today(), now_hm=(now.hour, now.minute), limit=limit,
-    )
-    if result is None:
-        raise HTTPException(status_code=400, detail="date 必须为 YYYY-MM-DD")
-
-    # 补齐名称 / 日K存在性 / 缺根数: absent 由纯代码升级为明细行
+    minute_dir = repo.store.data_dir / kline_sync.minute_table_for(asset)
     all_syms = list(result["absent"]) + [r["symbol"] for r in result["incomplete"]]
     names = repo.get_name_map(all_syms) if all_syms else {}
     daily_set = daily_symbols(daily_dir_for(minute_dir), date)
@@ -1916,13 +2054,81 @@ def get_minute_gap_day(
             "name": names.get(s),
             "daily_exists": _daily_exists(s),
             "missing_bars": result["expected_bars"],
+            "asset_type": asset,
         }
         for s in result["absent"]
     ]
     for row in result["incomplete"]:
         row["name"] = names.get(row["symbol"])
         row["daily_exists"] = _daily_exists(row["symbol"])
+        row["asset_type"] = asset
     return result
+
+
+def _merge_minute_gap_day(reports: list[dict], limit: int) -> dict:
+    """合并多资产单日明细 (asset_type=all): 计数求和, 状态取最差。"""
+    absent: list[dict] = []
+    incomplete: list[dict] = []
+    absent_truncated = incomplete_truncated = False
+    daily_active_vals = []
+    status = "ok"
+    for res in reports:
+        absent.extend(res["absent"])
+        incomplete.extend(res["incomplete"])
+        absent_truncated = absent_truncated or res["absent_truncated"]
+        incomplete_truncated = incomplete_truncated or res["incomplete_truncated"]
+        if res["daily_active"] is not None:
+            daily_active_vals.append(res["daily_active"])
+        if _DAY_STATUS_RANK.get(res["status"], 0) > _DAY_STATUS_RANK.get(status, 0):
+            status = res["status"]
+    absent.sort(key=lambda r: r["symbol"])
+    incomplete.sort(key=lambda r: r["symbol"])
+    return {
+        "date": reports[0]["date"],
+        "status": status,
+        "daily_active": sum(daily_active_vals) if daily_active_vals else None,
+        "minute_symbols": sum(r["minute_symbols"] for r in reports),
+        "expected_bars": max((r["expected_bars"] for r in reports), default=0),
+        "absent_total": sum(r["absent_total"] or 0 for r in reports) if any(r["absent_total"] is not None for r in reports) else None,
+        "absent": absent[:limit],
+        "absent_truncated": absent_truncated or len(absent) > limit,
+        "incomplete_total": sum(r["incomplete_total"] for r in reports),
+        "incomplete": incomplete[:limit],
+        "incomplete_truncated": incomplete_truncated or len(incomplete) > limit,
+    }
+
+
+@router.get("/minute-gap-day")
+def get_minute_gap_day(
+    request: Request,
+    date: str = Query(..., description="交易日 YYYY-MM-DD"),
+    asset_type: Literal["stock", "etf", "index", "all"] = "stock",
+    limit: int = Query(500, ge=1, le=2000, description="absent/incomplete 各自最多返回的标的数"),
+):
+    """深度体检单日明细: 该交易日缺席 (日线活跃但分钟无数据) 与不完整标的列表。
+
+    与 /minute-gaps?deep=true 同一判定口径, 供前端逐日「查看详情」;
+    只读本地分区, 不触发补拉。asset_type=all 合并三个资产分区,
+    明细行附 asset_type。
+    """
+    from app.services.minute_gaps import scan_minute_gap_day
+
+    repo = request.app.state.repo
+    now = cn_now()
+    assets = _MINUTE_GAP_ASSETS if asset_type == "all" else (asset_type,)
+    results = []
+    for asset in assets:
+        minute_dir = repo.store.data_dir / kline_sync.minute_table_for(asset)
+        result = scan_minute_gap_day(
+            minute_dir, date, today=cn_today(), now_hm=(now.hour, now.minute), limit=limit,
+            tracked=_minute_gaps_tracked(repo, asset, None),
+        )
+        if result is None:
+            raise HTTPException(status_code=400, detail="date 必须为 YYYY-MM-DD")
+        results.append(_enrich_minute_gap_day(repo, asset, result, date))
+    if len(results) == 1:
+        return results[0]
+    return _merge_minute_gap_day(results, limit)
 
 
 @router.post("/minute-migrate")
@@ -1961,9 +2167,9 @@ async def minute_migrate(request: Request):
 
 @router.post("/clear_minute")
 async def clear_minute(request: Request):
-    """清空指定资产的分钟K分区，旧请求仅清空股票，保留两类资产共用的价格基准。
+    """清空指定资产的分钟K分区，旧请求仅清空股票，保留各资产共用的价格基准。
 
-    需二次确认: body { "confirm": true, "asset_type": "stock" | "etf" }。
+    需二次确认: body { "confirm": true, "asset_type": "stock" | "etf" | "index" }。
     """
     import shutil
 
@@ -1971,10 +2177,10 @@ async def clear_minute(request: Request):
     if not isinstance(body, dict) or body.get("confirm") is not True:
         raise HTTPException(status_code=400, detail="需传 confirm: true 以确认清空")
     asset = body.get("asset_type", "stock")
-    if asset not in ("stock", "etf"):
-        raise HTTPException(status_code=400, detail="仅支持股票或 ETF 分钟K")
+    if asset not in ("stock", "etf", "index"):
+        raise HTTPException(status_code=400, detail="仅支持股票、ETF 或指数分钟K")
     repo = request.app.state.repo
-    table = "kline_etf_minute" if asset == "etf" else "kline_minute"
+    table = kline_sync.minute_table_for(asset)
     minute_dir = repo.store.data_dir / table
     if minute_dir.is_symlink():
         raise HTTPException(status_code=400, detail="分钟K目录为符号链接，无法清空")

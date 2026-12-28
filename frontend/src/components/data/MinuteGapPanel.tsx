@@ -8,10 +8,12 @@
  */
 import { useEffect, useMemo, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { AlertTriangle, CheckCircle2, Download, Loader2, RefreshCw, Search, ShieldCheck } from 'lucide-react'
+import { CheckCircle2, Download, Loader2, RefreshCw, Search, ShieldCheck } from 'lucide-react'
 import { api, type MinuteGapDay, type MinuteGapRow } from '@/lib/api'
 import { QK } from '@/lib/queryKeys'
 import { ActiveJobCard } from '@/components/data/ActiveJobCard'
+import { DatePicker } from '@/components/DatePicker'
+import { cnToday } from '@/lib/kline'
 import './MinuteGapPanel.css'
 
 const PAGE = 10
@@ -31,36 +33,86 @@ const DAY_GRID_COLS = 'grid-cols-[6.5rem_repeat(5,minmax(3.5rem,1fr))_3.5rem_9re
 // 异常明细行列模板: 与上级缺口列表同构 (标的 / 指标列 / 操作), 列间有明确间距
 const DETAIL_GRID = 'grid grid-cols-[minmax(0,1.5fr)_3.5rem_6rem_5rem_4.5rem] items-center gap-x-3'
 
-export function MinuteGapPanel({ hasCap = true, onReload, asset = 'stock' }: {
-  asset?: 'stock' | 'etf'
+const ASSET_TAG: Record<string, string> = { stock: '个股', etf: 'ETF', index: '指数' }
+
+function gapQueryKey(asset: string) {
+  if (asset === 'etf') return QK.etfMinuteGaps
+  if (asset === 'stock') return QK.minuteGaps
+  return [...QK.minuteGaps, asset] as const
+}
+
+// 体检范围预设: 锚定日线最新交易日 (anchorDate), 自定义走起止日期
+const GAP_RANGE_PRESETS = [
+  { key: '1d', label: '今天' },
+  { key: '1w', label: '本周' },
+  { key: '1m', label: '本月' },
+  { key: 'custom', label: '自定义' },
+] as const
+type GapRangePreset = (typeof GAP_RANGE_PRESETS)[number]['key']
+
+// 本周一起: 锚点所在自然周的周一 (UTC 日历日, 与日期串口径一致)
+function startOfWeek(iso: string): string {
+  const d = new Date(`${iso}T00:00:00Z`)
+  d.setUTCDate(d.getUTCDate() - ((d.getUTCDay() + 6) % 7))
+  return d.toISOString().slice(0, 10)
+}
+
+export function MinuteGapPanel({ hasCap = true, onReload, asset = 'all', anchorDate }: {
+  asset?: 'stock' | 'etf' | 'index' | 'all'
   hasCap?: boolean
+  /** 日线最新交易日, 作为范围预设的锚点; 缺省用今天 */
+  anchorDate?: string
   onReload?: (target: Pick<MinuteGapRow, 'symbol' | 'date'>) => void
 }) {
   const qc = useQueryClient()
   const [filter, setFilter] = useState('')
   const [page, setPage] = useState(0)
+  const anchor = anchorDate ?? cnToday()
+  const [preset, setPreset] = useState<GapRangePreset>('1d')
+  const [custom, setCustom] = useState({ start: '', end: '' })
+
+  const range = useMemo(() => {
+    if (preset === 'custom') {
+      return custom.start && custom.end && custom.start <= custom.end
+        ? { start: custom.start, end: custom.end }
+        : null
+    }
+    if (preset === '1d') return { start: anchor, end: anchor }
+    if (preset === '1w') return { start: startOfWeek(anchor), end: anchor }
+    return { start: `${anchor.slice(0, 7)}-01`, end: anchor }
+  }, [preset, custom, anchor])
+  const rangeParams = range ? { date_from: range.start, date_to: range.end } : {}
+  // baseKey 必须 memo: jobFinished effect 以它为依赖, 每次渲染新建数组会让
+  // invalidateQueries 在任务完成后无限重触发, 深度体检 isFetching 永不落地。
+  const baseKey = useMemo(
+    () => [...gapQueryKey(asset), 'range', range?.start ?? '', range?.end ?? ''] as const,
+    [asset, range?.start, range?.end],
+  )
 
   const gaps = useQuery({
-    queryKey: asset === 'etf' ? QK.etfMinuteGaps : QK.minuteGaps,
+    queryKey: baseKey,
     queryFn: async () => {
-      const report = await api.minuteGaps({ limit: 2000, asset_type: asset })
+      const report = await api.minuteGaps({ limit: 2000, asset_type: asset, ...rangeParams })
       void qc.invalidateQueries({ queryKey: QK.dataStatus })
       return report
     },
     staleTime: 30_000,
+    // 换范围/资产时保留旧数据占位, 由结果框内的「体检中」状态承接, 不整页闪加载
+    placeholderData: (prev) => prev,
   })
 
-  // 深度体检: 手动触发, 逐日核对「日线有成交但分钟缺失/不完整」的交易日
+  // 深度体检: 手动触发, 按日线分区逐日核对覆盖
   const [deepOn, setDeepOn] = useState(false)
   const deep = useQuery({
-    queryKey: [...(asset === 'etf' ? QK.etfMinuteGaps : QK.minuteGaps), 'deep'],
-    queryFn: () => api.minuteGaps({ limit: 2000, asset_type: asset, deep: true }),
+    queryKey: [...baseKey, 'deep'],
+    queryFn: () => api.minuteGaps({ limit: 2000, asset_type: asset, deep: true, ...rangeParams }),
     enabled: deepOn,
     staleTime: 30_000,
+    placeholderData: (prev) => prev,
   })
   const deepDays = useMemo(() => deep.data?.days ?? [], [deep.data])
   const anomalyDays = useMemo(() => deepDays.filter(d => d.status !== 'ok'), [deepDays])
-  const gapQueryKey = asset === 'etf' ? QK.etfMinuteGaps : QK.minuteGaps
+  const gapsKey = baseKey
 
   // 补拉任务在弹窗内联跟踪进度 (不再回调 onJobStart 让父级关掉设置弹窗)
   const [jobId, setJobId] = useState<string | null>(null)
@@ -77,13 +129,16 @@ export function MinuteGapPanel({ hasCap = true, onReload, asset = 'stock' }: {
   const jobRunning = !!jobId && !jobFinished
   useEffect(() => {
     if (!jobFinished) return
-    void qc.invalidateQueries({ queryKey: gapQueryKey })
+    void qc.invalidateQueries({ queryKey: gapsKey })
     void qc.invalidateQueries({ queryKey: QK.dataStatus })
     void qc.invalidateQueries({ queryKey: QK.pipelineJobs })
-  }, [jobFinished, qc, gapQueryKey])
+  }, [jobFinished, qc, gapsKey])
 
   const rangeRepair = useMutation({
-    mutationFn: ({ start, end }: { start: string; end: string }) => api.syncMinuteRange(start, end),
+    // 指数/ETF 面板的范围补拉限定该资产期望集, 避免拉全市场个股;
+    // all 模式保持混合全市场同步。
+    mutationFn: ({ start, end }: { start: string; end: string }) =>
+      api.syncMinuteRange(start, end, asset === 'all' ? undefined : asset),
     onSuccess: (result) => {
       qc.invalidateQueries({ queryKey: QK.pipelineJobs })
       setJobId(result.job_id)
@@ -93,7 +148,7 @@ export function MinuteGapPanel({ hasCap = true, onReload, asset = 'stock' }: {
   // 深度体检逐日「查看详情」: 拉取该日缺席/不完整标的明细
   const [detailDate, setDetailDate] = useState<string | null>(null)
   const detail = useQuery({
-    queryKey: [...gapQueryKey, 'day-detail', detailDate],
+    queryKey: [...baseKey, 'day-detail', detailDate],
     queryFn: () => api.minuteGapDay(detailDate!, asset, 1000),
     enabled: !!detailDate,
   })
@@ -103,9 +158,13 @@ export function MinuteGapPanel({ hasCap = true, onReload, asset = 'stock' }: {
     const kw = filter.trim().toUpperCase()
     return kw ? all.filter(g => g.symbol.toUpperCase().includes(kw) || g.date.includes(kw)) : all
   }, [all, filter])
-  const repairTargets = useMemo(() => filtered.map(({ symbol, date }) => ({ symbol, date })), [filtered])
+  const repairTargets = useMemo(
+    () => filtered.map(({ symbol, date, asset_type }) => ({ symbol, date, asset_type })),
+    [filtered],
+  )
   const repair = useMutation({
-    mutationFn: (targets: typeof repairTargets) => asset === 'etf' ? api.repairMinuteGaps(targets, asset) : api.repairMinuteGaps(targets),
+    // targets 路径由后端按维表解析资产, 允许个股/ETF/指数混合清单
+    mutationFn: (targets: typeof repairTargets) => api.repairMinuteGaps(targets),
     onSuccess: (result) => {
       qc.invalidateQueries({ queryKey: QK.pipelineJobs })
       setJobId(result.job_id)
@@ -136,21 +195,58 @@ export function MinuteGapPanel({ hasCap = true, onReload, asset = 'stock' }: {
 
   return (
     <div className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-3 text-[11px]">
-        <div className="space-y-1.5">
-          <span className="text-muted">
-            扫描 {gaps.data?.scanned_dates ?? 0} 个交易日 · {gaps.data?.scanned_symbols ?? 0} 只标的
+      {/* 操作行: 体检范围在前, 操作按钮在后 */}
+      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+        <div className="flex flex-wrap items-center gap-2">
+          {/* 体检范围: 只检查所选区间内存在日K的交易日 */}
+          <span className="inline-flex items-center gap-1.5">
+            <span className="text-muted">范围</span>
+            <span className="inline-flex items-center rounded border border-border/60 bg-base/60 p-0.5" role="group" aria-label="体检范围">
+              {GAP_RANGE_PRESETS.map(p => (
+                <button
+                  key={p.key}
+                  type="button"
+                  aria-pressed={preset === p.key}
+                  onClick={() => {
+                    setPreset(p.key)
+                    if (p.key === 'custom' && !custom.start) {
+                      setCustom({ start: `${anchor.slice(0, 7)}-01`, end: anchor })
+                    }
+                  }}
+                  className={`h-5 shrink-0 whitespace-nowrap rounded px-2 text-[10px] transition-colors ${
+                    preset === p.key
+                      ? 'bg-accent/20 text-accent font-medium'
+                      : 'text-muted hover:text-secondary hover:bg-elevated/60'
+                  }`}
+                >
+                  {p.label}
+                </button>
+              ))}
+            </span>
           </span>
-          {all.length === 0 ? (
-            <span className="flex items-center gap-1 text-bear">
-              <CheckCircle2 className="h-3.5 w-3.5" />
-              {gaps.data?.scanned_dates === 0 ? '暂无可体检的分钟数据' : '未发现分钟数据缺口'}
+          {preset === 'custom' && (
+            <span className="inline-flex items-center gap-1.5">
+              <DatePicker
+                value={custom.start}
+                onChange={start => setCustom(c => ({ ...c, start }))}
+                max={custom.end || anchor}
+                placeholder="开始日期"
+              />
+              <span className="text-[10px] text-muted">~</span>
+              <DatePicker
+                value={custom.end}
+                onChange={end => setCustom(c => ({ ...c, end }))}
+                min={custom.start}
+                max={anchor}
+                placeholder="结束日期"
+              />
             </span>
-          ) : (
-            <span className="flex items-center gap-1 text-warning">
-              <AlertTriangle className="h-3.5 w-3.5" />
-              {all.length} 条缺口 · 合计缺 {totalMissing.toLocaleString()} 根
-            </span>
+          )}
+          {range && preset !== 'custom' && (
+            <span className="font-mono text-[10px] text-muted">{range.start} ~ {range.end}</span>
+          )}
+          {preset === 'custom' && !range && (
+            <span className="text-[10px] text-warning">请选择完整起止日期</span>
           )}
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -167,22 +263,22 @@ export function MinuteGapPanel({ hasCap = true, onReload, asset = 'stock' }: {
           )}
           <button
             type="button"
-            onClick={() => { setDeepOn(true); if (deepOn) void deep.refetch() }}
-            disabled={deep.isFetching || gaps.isFetching || repair.isPending || jobRunning}
-            title="从分钟K首个分区日到最新日线日逐日核对：日线有成交但分钟缺失或不完整的交易日记为异常"
-            className="inline-flex shrink-0 items-center gap-1 rounded-btn border border-border px-2.5 py-1.5 text-[11px] text-secondary hover:text-accent disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/60"
-          >
-            {deep.isFetching ? <Loader2 className="h-3 w-3 animate-spin" /> : <ShieldCheck className="h-3 w-3" />}
-            {deep.isFetching ? '深度体检中…' : '深度体检'}
-          </button>
-          <button
-            type="button"
-            onClick={() => gaps.refetch()}
+            onClick={() => { setDeepOn(false); void gaps.refetch() }}
             disabled={gaps.isFetching || repair.isPending || jobRunning}
             className="inline-flex shrink-0 items-center gap-1 rounded-btn border border-border px-2.5 py-1.5 text-[11px] text-secondary hover:text-accent disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/60"
           >
             <RefreshCw className={`h-3 w-3 ${gaps.isFetching ? 'animate-spin' : ''}`} />
-            重新体检
+            普通体检
+          </button>
+          <button
+            type="button"
+            onClick={() => { setDeepOn(true); if (deepOn) void deep.refetch() }}
+            disabled={deep.isFetching || gaps.isFetching || repair.isPending || jobRunning}
+            title="按日线分区逐日核对所选范围内的分钟覆盖：日线有成交但分钟缺失或不完整的交易日记为异常"
+            className="inline-flex shrink-0 items-center gap-1 rounded-btn border border-border px-2.5 py-1.5 text-[11px] text-secondary hover:text-accent disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/60"
+          >
+            {deep.isFetching ? <Loader2 className="h-3 w-3 animate-spin" /> : <ShieldCheck className="h-3 w-3" />}
+            {deep.isFetching ? '深度体检中…' : '深度体检'}
           </button>
         </div>
       </div>
@@ -202,24 +298,27 @@ export function MinuteGapPanel({ hasCap = true, onReload, asset = 'stock' }: {
         </div>
       )}
 
-      {deepOn && (
-        <div className="space-y-2 rounded-card border border-border/60 p-3">
-          {deep.isLoading || (deep.isFetching && !deep.data) ? (
+      {/* 体检结果框: 普通/深度体检互斥展示 */}
+      <div className="rounded-card border border-border/60 p-3">
+        {deepOn ? (
+        <section className="space-y-2">
+          {deep.isFetching ? (
             <div className="flex items-center gap-2 py-2 text-[11px] text-muted">
               <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              正在逐日核对分钟覆盖（分钟K首日 → 最新日线日）…
+              正在逐日核对分钟覆盖{range ? `（${range.start} ~ ${range.end}）` : ''}…
             </div>
           ) : deep.isError ? (
             <div className="text-[11px] text-danger">深度体检失败：{String((deep.error as Error)?.message ?? deep.error)}</div>
           ) : deep.data?.days ? (
             <>
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="text-[11px] text-secondary">
-                  {deep.data.range ? `${deep.data.range.from} ~ ${deep.data.range.to} · ` : ''}
-                  共 {deepDays.length} 个交易日 · 异常 {anomalyDays.length} 天
-                  {anomalyDays.length > 0 && (
-                    <span className="text-muted">
-                      （缺失 {anomalyDays.filter(d => d.status === 'missing').length} · 不完整 {anomalyDays.filter(d => d.status === 'incomplete').length}）
+                <span className="text-[11px] text-muted">
+                  扫描 {deepDays.length} 个交易日 · {deep.data.scanned_symbols} 只标的
+                  {anomalyDays.length === 0 ? (
+                    <span className="text-bear"> · 未发现异常交易日</span>
+                  ) : (
+                    <span className="text-warning">
+                      {' '}· 异常 {anomalyDays.length} 天（缺失 {anomalyDays.filter(d => d.status === 'missing').length} · 不完整 {anomalyDays.filter(d => d.status === 'incomplete').length}）
                     </span>
                   )}
                 </span>
@@ -240,12 +339,7 @@ export function MinuteGapPanel({ hasCap = true, onReload, asset = 'stock' }: {
                   范围补拉启动失败：{String((rangeRepair.error as Error)?.message ?? rangeRepair.error)}
                 </div>
               )}
-              {anomalyDays.length === 0 ? (
-                <span className="flex items-center gap-1 text-[11px] text-bear">
-                  <CheckCircle2 className="h-3.5 w-3.5" />
-                  所有交易日分钟覆盖完整
-                </span>
-              ) : (
+              {anomalyDays.length > 0 && (
                 <div className="max-h-72 overflow-auto rounded-btn border border-border/60">
                   <div aria-hidden="true" className={`sticky top-0 z-10 grid ${DAY_GRID_COLS} items-center gap-x-3 border-b border-border bg-surface px-3 py-1.5 text-[10px] font-medium whitespace-nowrap text-muted`}>
                     <span>日期</span>
@@ -322,7 +416,9 @@ export function MinuteGapPanel({ hasCap = true, onReload, asset = 'stock' }: {
                                 <li key={g.symbol} className={`${DETAIL_GRID} border-b border-border/40 px-2.5 py-1.5 text-[11px] last:border-b-0`}>
                                   <span className="min-w-0">
                                     <span className="block truncate font-mono text-secondary">{g.symbol}</span>
-                                    <span className="block truncate text-[10px] text-muted">{g.name ?? '—'}</span>
+                                    <span className="block truncate text-[10px] text-muted">
+                                      {g.name ?? '—'}{g.asset_type ? ` · ${ASSET_TAG[g.asset_type] ?? g.asset_type}` : ''}
+                                    </span>
                                   </span>
                                   <span className="text-center text-[10px] text-secondary">{g.daily_exists == null ? '—' : g.daily_exists ? '有' : '无'}</span>
                                   <span className="text-right font-mono whitespace-nowrap text-muted">0/{g.missing_bars}</span>
@@ -331,7 +427,7 @@ export function MinuteGapPanel({ hasCap = true, onReload, asset = 'stock' }: {
                                     <button
                                       type="button"
                                       disabled={!hasCap || repair.isPending || jobRunning}
-                                      onClick={() => { if (detailDate) repair.mutate([{ symbol: g.symbol, date: detailDate }]) }}
+                                      onClick={() => { if (detailDate) repair.mutate([{ symbol: g.symbol, date: detailDate, asset_type: g.asset_type }]) }}
                                       className="rounded-btn border border-border px-2 py-0.5 text-[10px] text-secondary hover:border-accent hover:text-accent disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/60"
                                     >
                                       补齐
@@ -361,7 +457,9 @@ export function MinuteGapPanel({ hasCap = true, onReload, asset = 'stock' }: {
                                 <li key={g.symbol} className={`${DETAIL_GRID} border-b border-border/40 px-2.5 py-1.5 text-[11px] last:border-b-0`}>
                                   <span className="min-w-0">
                                     <span className="block truncate font-mono text-secondary">{g.symbol}</span>
-                                    <span className="block truncate text-[10px] text-muted">{g.name ?? '—'}</span>
+                                    <span className="block truncate text-[10px] text-muted">
+                                      {g.name ?? '—'}{g.asset_type ? ` · ${ASSET_TAG[g.asset_type] ?? g.asset_type}` : ''}
+                                    </span>
                                   </span>
                                   <span className="text-center text-[10px] text-secondary">{g.daily_exists == null ? '—' : g.daily_exists ? '有' : '无'}</span>
                                   <span className="text-right font-mono whitespace-nowrap text-warning">{g.covered_bars ?? g.actual_bars}/{g.expected_bars}</span>
@@ -370,7 +468,7 @@ export function MinuteGapPanel({ hasCap = true, onReload, asset = 'stock' }: {
                                     <button
                                       type="button"
                                       disabled={!hasCap || repair.isPending || jobRunning}
-                                      onClick={() => { if (detailDate) repair.mutate([{ symbol: g.symbol, date: detailDate }]) }}
+                                      onClick={() => { if (detailDate) repair.mutate([{ symbol: g.symbol, date: detailDate, asset_type: g.asset_type }]) }}
                                       className="rounded-btn border border-border px-2 py-0.5 text-[10px] text-secondary hover:border-accent hover:text-accent disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/60"
                                     >
                                       补齐
@@ -397,19 +495,28 @@ export function MinuteGapPanel({ hasCap = true, onReload, asset = 'stock' }: {
                   )}
                 </div>
               )}
-              <p className="text-[10px] leading-relaxed text-muted">
-                深度口径：以日线有成交的标的为期望集合，分钟分区缺失或有标的缺席/不完整即记为异常；缺席规模按日汇总，「补拉此日/范围」按整日全市场重拉（只增不改），「补齐」按单标的补拉。
-              </p>
             </>
           ) : null}
-        </div>
-      )}
-
-      {(gaps.data?.inactive_symbol_days ?? 0) > 0 && (
-        <p className="rounded-btn border border-border/60 bg-base/30 px-3 py-2 text-[11px] leading-relaxed text-muted">
-          另有 {gaps.data!.inactive_symbol_days} 组整日零成交记录（日线核对无成交，可能停牌），未计入缺口，无需补拉。
-        </p>
-      )}
+        </section>
+        ) : (
+        <section className="space-y-2">
+          {gaps.isFetching ? (
+            <div className="flex items-center gap-2 py-2 text-[11px] text-muted">
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              正在扫描分钟分区{range ? `（${range.start} ~ ${range.end}）` : ''}…
+            </div>
+          ) : (
+          <>
+          <span className="text-[11px] text-muted">
+            扫描 {gaps.data?.scanned_dates ?? 0} 个交易日 · {gaps.data?.scanned_symbols ?? 0} 只标的
+            {gaps.data?.scanned_dates === 0 ? (
+              <span className="text-muted/70"> · 暂无可体检的分钟数据</span>
+            ) : all.length === 0 ? (
+              <span className="text-bear"> · 未发现分钟数据缺口</span>
+            ) : (
+              <span className="text-warning"> · {all.length} 条缺口 · 合计缺 {totalMissing.toLocaleString()} 根</span>
+            )}
+          </span>
 
       {repair.isError && (
         <div role="alert" className="rounded-btn border border-danger/30 bg-danger/5 px-3 py-2 text-xs text-danger">
@@ -466,6 +573,9 @@ export function MinuteGapPanel({ hasCap = true, onReload, asset = 'stock' }: {
                   <div className="minute-gap-identity">
                     <span className="break-all font-mono text-xs text-foreground">{g.symbol}</span>
                     <span className="whitespace-nowrap font-mono text-secondary">{g.date}</span>
+                    {g.asset_type && (
+                      <span className="rounded bg-elevated px-1 py-px text-[9px] text-muted">{ASSET_TAG[g.asset_type] ?? g.asset_type}</span>
+                    )}
                   </div>
                   <dl className="minute-gap-metrics">
                     <div className="minute-gap-metric">
@@ -485,7 +595,7 @@ export function MinuteGapPanel({ hasCap = true, onReload, asset = 'stock' }: {
                     <button
                       type="button"
                       disabled={!hasCap || repair.isPending}
-                      onClick={() => repair.mutate([{ symbol: g.symbol, date: g.date }])}
+                      onClick={() => repair.mutate([{ symbol: g.symbol, date: g.date, asset_type: g.asset_type }])}
                       className="whitespace-nowrap rounded-btn border border-border px-2 py-1.5 text-[10px] text-secondary hover:border-accent hover:text-accent disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/60"
                     >
                       尝试补齐
@@ -533,9 +643,22 @@ export function MinuteGapPanel({ hasCap = true, onReload, asset = 'stock' }: {
         </>
       )}
 
+      {(gaps.data?.inactive_symbol_days ?? 0) > 0 && (
+        <p className="text-[11px] leading-relaxed text-muted">
+          另有 {gaps.data!.inactive_symbol_days} 组整日零成交记录（日线核对无成交，可能停牌），未计入缺口，无需补拉。
+        </p>
+      )}
+          </>
+          )}
+        </section>
+        )}
+      </div>
+
       {!hasCap && <p className="text-[11px] text-muted">当前分钟数据源不可用，可查看本地缺口；配置可用数据源后可尝试补齐。</p>}
       <p className="border-t border-border/60 pt-3 text-[11px] leading-relaxed text-muted">
-        补拉按所选交易日向当前分钟源请求数据。若源已超出历史窗口或只返回部分时段，剩余缺口会保留在体检结果中。
+        普通体检：直接扫描分钟分区已落库数据，按标的×交易日核对覆盖/应有根数，缺失即记为缺口；不逐日对照日线活跃集合，仅反映已写入分钟数据的完整性。
+        <br />
+        深度体检：以日线有成交的标的为期望集合，分钟分区缺失或有标的缺席/不完整即记为异常。
       </p>
     </div>
   )

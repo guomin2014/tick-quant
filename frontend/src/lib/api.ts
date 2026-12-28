@@ -319,6 +319,8 @@ export interface MinuteGapDay {
 export interface MinuteGapRow {
   symbol: string
   date: string
+  /** 资产类型; 体检 asset_type=all 合并模式下由后端标注 */
+  asset_type?: 'stock' | 'etf' | 'index'
   actual_bars: number
   covered_bars?: number
   expected_bars: number
@@ -336,6 +338,8 @@ export interface MinuteGapAbsentRow {
   daily_exists: boolean | null
   /** 缺根数 = 当日应有根数 (分钟零覆盖) */
   missing_bars: number
+  /** 资产类型; 体检 asset_type=all 合并模式下由后端标注 */
+  asset_type?: 'stock' | 'etf' | 'index'
 }
 
 /** 深度体检单日明细里「不完整」标的的一行 (与 MinuteGapRow 同口径, 附名称/日K存在性) */
@@ -2940,6 +2944,8 @@ export interface Preferences {
   pipeline_pull_etf: boolean
   pipeline_pull_index: boolean
   pipeline_regime_enabled: boolean
+  pipeline_mainline_enabled: boolean
+  mainline_filter?: MainlineFilter
   regime_batch_days: number
   regime_warmup_days: number
   pipeline_index_symbols: string
@@ -3710,13 +3716,15 @@ export const api = {
 
   /** 分钟数据缺口体检: 列出本地分区中分钟 K 不完整的 (标的, 交易日)。
    *  只发现不补齐 — 超出上游历史窗口的缺口补不回来, 前端据此标注。 */
-  minuteGaps: (params?: { symbols?: string[]; dates?: string[]; limit?: number; asset_type?: 'stock' | 'etf'; deep?: boolean }) => {
+  minuteGaps: (params?: { symbols?: string[]; dates?: string[]; limit?: number; asset_type?: 'stock' | 'etf' | 'index' | 'all'; deep?: boolean; date_from?: string; date_to?: string }) => {
     const q = new URLSearchParams()
     if (params?.asset_type) q.set('asset_type', params.asset_type)
     if (params?.symbols?.length) q.set('symbols', params.symbols.join(','))
     if (params?.dates?.length) q.set('dates', params.dates.join(','))
     if (params?.limit) q.set('limit', String(params.limit))
     if (params?.deep) q.set('deep', 'true')
+    if (params?.date_from) q.set('date_from', params.date_from)
+    if (params?.date_to) q.set('date_to', params.date_to)
     const qs = q.toString()
     return request<{
       status: string
@@ -3728,13 +3736,15 @@ export const api = {
       inactive_symbol_days?: number
       days?: MinuteGapDay[]
       gaps: MinuteGapRow[]
+      /** asset_type=all 合并模式下各资产的扫描明细 */
+      per_asset?: Record<string, { scanned_dates: number; scanned_symbols: number }>
       summary_by_date: { date: string; gap_symbols: number; missing_bars: number; expected_bars: number }[]
       truncated: boolean
       limit?: number
     }>(`/api/kline/minute-gaps${qs ? `?${qs}` : ''}`)
   },
   /** 深度体检单日明细: 该交易日缺席/不完整标的列表 (只读本地分区) */
-  minuteGapDay: (date: string, asset_type: 'stock' | 'etf' = 'stock', limit = 500) =>
+  minuteGapDay: (date: string, asset_type: 'stock' | 'etf' | 'index' | 'all' = 'stock', limit = 500) =>
     request<MinuteGapDayDetail>(
       `/api/kline/minute-gap-day?date=${encodeURIComponent(date)}&asset_type=${asset_type}&limit=${limit}`,
     ),
@@ -3751,6 +3761,11 @@ export const api = {
     request<{ pipeline_regime_enabled: boolean }>('/api/settings/preferences/pipeline-regime-enabled', {
       method: 'PUT',
       body: JSON.stringify({ pipeline_regime_enabled: enabled }),
+    }),
+  updatePipelineMainlineEnabled: (enabled: boolean) =>
+    request<{ pipeline_mainline_enabled: boolean }>('/api/settings/preferences/pipeline-mainline-enabled', {
+      method: 'PUT',
+      body: JSON.stringify({ pipeline_mainline_enabled: enabled }),
     }),
   updateRegimeBatchParams: (params: { batch_days?: number; warmup_days?: number }) =>
     request<{ regime_batch_days: number; regime_warmup_days: number }>('/api/settings/preferences/regime-batch-params', {
@@ -4201,10 +4216,13 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ ...(days ? { days } : {}), ...(extend ? { extend: true } : {}) }),
     }),
-  syncMinuteRange: (startDate: string, endDate: string) =>
+  syncMinuteRange: (startDate: string, endDate: string, assetType?: 'stock' | 'etf' | 'index') =>
     request<{ status: string; job_id: string }>('/api/kline/sync_minute', {
       method: 'POST',
-      body: JSON.stringify({ start_date: startDate, end_date: endDate }),
+      body: JSON.stringify({
+        start_date: startDate, end_date: endDate,
+        ...(assetType ? { asset_type: assetType } : {}),
+      }),
       quiet: true,
     }),
   syncMinuteSingle: (symbol: string, days?: number, tradeDate?: string) =>
@@ -4221,12 +4239,12 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ date, symbols, ...(mode ? { mode } : {}) }),
     }),
-  repairMinuteGaps: (targets: Pick<MinuteGapRow, 'symbol' | 'date'>[] | string[], asset_type: 'stock' | 'etf' = 'stock') =>
+  repairMinuteGaps: (targets: (Pick<MinuteGapRow, 'symbol' | 'date'> & { asset_type?: 'stock' | 'etf' | 'index' })[] | string[], asset_type: 'stock' | 'etf' | 'index' = 'stock') =>
     request<{ status: string; job_id: string }>('/api/kline/repair_minute_gaps', {
       method: 'POST',
       body: JSON.stringify(typeof targets[0] === 'string' ? { symbols: targets, asset_type } : { targets, asset_type }),
     }),
-  clearMinute: (asset_type: 'stock' | 'etf' = 'stock') =>
+  clearMinute: (asset_type: 'stock' | 'etf' | 'index' = 'stock') =>
     request<{ status: string; removed: number }>('/api/kline/clear_minute', {
       method: 'POST',
       body: JSON.stringify({ confirm: true, asset_type }),
@@ -6227,6 +6245,11 @@ export interface DataStatus {
   etf_instruments: InstrumentsStats | null
   minute: MinuteStats | null
   etf_minute?: MinuteStats | null
+  index_minute?: MinuteStats | null
+  etf_adj_factor?: TableStats | null
+  mainline?: TableStats | null
+  depth5?: TableStats | null
+  dragon_tiger?: TableStats | null
   adj_factor: TableStats | null
   instruments: InstrumentsStats | null
   financials: { rows: number; tables: Record<string, { rows: number; symbols: number }> } | null

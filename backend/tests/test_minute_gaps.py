@@ -252,6 +252,26 @@ def test_deep_scan_marks_missing_and_incomplete_days(tmp_path):
     assert [(g["symbol"], g["date"]) for g in r["gaps"]] == [("B.SZ", "2026-10-20")]
 
 
+def test_deep_scan_covers_daily_history_before_minute_start(tmp_path):
+    """日线分区早于分钟分区首日时, 早期日期计入 missing 而不是被截断。"""
+    from app.services.minute_gaps import scan_minute_coverage_deep
+
+    minute_dir, daily_dir = tmp_path / "kline_index_minute", tmp_path / "kline_index_daily"
+    _write_partition(minute_dir, "2026-10-21", _full_day("000001.SH"))
+    _write_daily_multi(daily_dir, "2026-10-19", [("000001.SH", 100)])
+    _write_daily_multi(daily_dir, "2026-10-20", [("000001.SH", 100)])
+    _write_daily_multi(daily_dir, "2026-10-21", [("000001.SH", 100)])
+
+    r = scan_minute_coverage_deep(minute_dir, today=_BJ, now_hm=(20, 0))
+
+    assert r["range"] == {"from": "2026-10-19", "to": "2026-10-21"}
+    assert r["scanned_dates"] == 3
+    days = {d["date"]: d for d in r["days"]}
+    assert days["2026-10-19"]["status"] == "missing"
+    assert days["2026-10-20"]["status"] == "missing"
+    assert days["2026-10-21"]["status"] == "ok"
+
+
 def test_deep_scan_counts_absent_symbols_in_days(tmp_path):
     """日线活跃但分钟分区完全没有的标的, 按日计数不逐行铺 gaps。"""
     from app.services.minute_gaps import scan_minute_coverage_deep
@@ -267,6 +287,43 @@ def test_deep_scan_counts_absent_symbols_in_days(tmp_path):
     assert day["absent"] == 2
     assert day["incomplete_symbols"] == 0
     assert r["gaps"] == []
+
+
+def test_deep_scan_tracked_narrows_expectation(tmp_path):
+    """tracked 收窄期望集: 日线活跃 3 只但只同步 1 只时, absent/daily_active 都按收窄后计。"""
+    from app.services.minute_gaps import scan_minute_coverage_deep
+
+    minute_dir, daily_dir = tmp_path / "kline_index_minute", tmp_path / "kline_index_daily"
+    _write_partition(minute_dir, "2026-10-20", _full_day("000001.SH"))
+    _write_daily_multi(daily_dir, "2026-10-20", [("000001.SH", 100), ("000002.SH", 100), ("000688.SH", 100)])
+    _write_daily_multi(daily_dir, "2026-10-21", [("000001.SH", 100), ("000002.SH", 100), ("000688.SH", 100)])
+
+    r = scan_minute_coverage_deep(minute_dir, today=_BJ, now_hm=(20, 0), tracked={"000001.SH"})
+
+    days = {d["date"]: d for d in r["days"]}
+    assert days["2026-10-20"]["status"] == "ok"
+    assert days["2026-10-20"]["daily_active"] == 1
+    assert days["2026-10-21"]["status"] == "missing"
+    assert days["2026-10-21"]["absent"] == 1
+    assert days["2026-10-21"]["daily_active"] == 1
+
+
+def test_deep_scan_empty_tracked_marks_days_ok(tmp_path):
+    """期望集为空 (如指数自选为空) 时无可核对标的, 不把无分钟分区日误报为 missing。"""
+    from app.services.minute_gaps import scan_minute_coverage_deep
+
+    minute_dir, daily_dir = tmp_path / "kline_index_minute", tmp_path / "kline_index_daily"
+    _write_daily_multi(daily_dir, "2026-10-19", [("000001.SH", 100), ("000002.SH", 100)])
+    _write_daily_multi(daily_dir, "2026-10-20", [("000001.SH", 100), ("000002.SH", 100)])
+    _write_partition(minute_dir, "2026-10-20", _full_day("000001.SH"))
+
+    r = scan_minute_coverage_deep(minute_dir, today=_BJ, now_hm=(20, 0), tracked=set())
+
+    days = {d["date"]: d for d in r["days"]}
+    assert days["2026-10-19"]["status"] == "ok"
+    assert days["2026-10-19"]["absent"] == 0
+    assert days["2026-10-19"]["daily_active"] == 0
+    assert days["2026-10-20"]["status"] == "ok"
 
 
 def test_deep_scan_without_daily_baseline_scans_nothing(tmp_path):
@@ -384,7 +441,8 @@ def test_gap_api_exposes_inactive_days_without_changing_source_data(tmp_path, mo
     monkeypatch.setattr(kline_api, "cn_today", lambda: _BJ)
     repo = SimpleNamespace(store=SimpleNamespace(data_dir=tmp_path))
 
-    result = kline_api.get_minute_gaps(_fake_req(repo), symbols="002731.SZ", dates=day, limit=500, deep=False)
+    result = kline_api.get_minute_gaps(_fake_req(repo), symbols="002731.SZ", dates=day, limit=500, deep=False,
+                                       date_from=None, date_to=None)
 
     assert result["gaps"] == []
     assert result["complete_dates"] == []

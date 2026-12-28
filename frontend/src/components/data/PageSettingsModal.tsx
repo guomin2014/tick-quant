@@ -19,46 +19,114 @@ import { CSS } from '@dnd-kit/utilities'
 import { Check, GripVertical } from 'lucide-react'
 import { storage } from '@/lib/storage'
 
+export type CardGroup = 'stock' | 'index' | 'etf' | 'ext'
+
 export type CardKey =
-  | 'instruments' | 'daily' | 'adj_factor' | 'enriched'
-  | 'index' | 'etf' | 'minute' | 'financials' | 'regime'
+  | 'stock_instruments' | 'stock_daily' | 'stock_minute' | 'stock_adj' | 'stock_enriched' | 'stock_financials'
+  | 'index_instruments' | 'index_daily' | 'index_minute' | 'index_enriched'
+  | 'etf_instruments' | 'etf_daily' | 'etf_minute' | 'etf_adj' | 'etf_enriched'
+  | 'regime' | 'mainline' | 'depth5' | 'dragon_tiger'
+
+export const DATA_CARD_GROUPS: { key: CardGroup; label: string }[] = [
+  { key: 'stock', label: '个股' },
+  { key: 'index', label: '指数' },
+  { key: 'etf', label: 'ETF' },
+  { key: 'ext', label: '扩展' },
+]
 
 interface CardDef {
   key: CardKey
   label: string
   desc: string
+  group: CardGroup
   /** 档位能力不足时该卡片是否默认隐藏(减少干扰) */
   defaultHiddenIfNoCap: boolean
   /** 无条件默认隐藏(用户可在设置里手动开启) */
   defaultHidden?: boolean
 }
 
-/** 数据画像卡片定义 —— 默认顺序即此数组顺序 */
+/** 数据画像卡片定义 —— 按组排列, 组内顺序即默认顺序 */
 export const DATA_CARD_DEFS: CardDef[] = [
-  { key: 'instruments', label: '个股维表', desc: 'A 股股票元数据', defaultHiddenIfNoCap: false },
-  { key: 'daily',       label: '日 K',     desc: 'A 股日K线数据',          defaultHiddenIfNoCap: false },
-  { key: 'adj_factor',  label: '除权因子', desc: '复权计算因子',           defaultHiddenIfNoCap: true },
-  { key: 'enriched',    label: 'Enriched', desc: '技术指标计算结果',       defaultHiddenIfNoCap: false },
-  { key: 'index',       label: '指数',     desc: '主要市场指数日K',        defaultHiddenIfNoCap: false },
-  { key: 'etf',         label: 'ETF',      desc: '场内交易基金日K',         defaultHiddenIfNoCap: false },
-  { key: 'minute',      label: '分钟 K',   desc: '分钟级K线(依赖分钟K批量数据)',  defaultHiddenIfNoCap: true },
-  { key: 'financials',  label: '财务数据', desc: '财报数据(依赖财务数据)',    defaultHiddenIfNoCap: true },
-  { key: 'regime',      label: '市场环境', desc: '每日环境状态(本地计算)', defaultHiddenIfNoCap: false },
+  // ── 个股 ──
+  { key: 'stock_instruments',  label: '个股维表',   desc: 'A 股股票元数据 · 盘前同步',        group: 'stock', defaultHiddenIfNoCap: false },
+  { key: 'stock_daily',        label: '日 K',       desc: 'A 股日K线数据 · 全市场',           group: 'stock', defaultHiddenIfNoCap: false },
+  { key: 'stock_minute',       label: '分钟 K',     desc: '个股分钟K(依赖分钟K批量数据)',     group: 'stock', defaultHiddenIfNoCap: true },
+  { key: 'stock_adj',          label: '除权因子',   desc: '个股复权计算因子',                 group: 'stock', defaultHiddenIfNoCap: true },
+  { key: 'stock_enriched',     label: 'Enriched',   desc: '复权 OHLCV + 技术指标 + 信号',     group: 'stock', defaultHiddenIfNoCap: false },
+  { key: 'stock_financials',   label: '财务数据',   desc: '财报 / 指标 / 历史股本',            group: 'stock', defaultHiddenIfNoCap: true },
+  // ── 指数 ──
+  { key: 'index_instruments',  label: '指数维表',   desc: 'CN_Index 指数元数据',              group: 'index', defaultHiddenIfNoCap: false },
+  { key: 'index_daily',        label: '日 K',       desc: '指数日K线(不复权) · 全量',          group: 'index', defaultHiddenIfNoCap: false },
+  { key: 'index_minute',       label: '分钟 K',     desc: '指数分钟K · 自选范围',             group: 'index', defaultHiddenIfNoCap: true },
+  { key: 'index_enriched',     label: 'Enriched',   desc: '指数技术指标(不复权)',             group: 'index', defaultHiddenIfNoCap: false },
+  // ── ETF ──
+  { key: 'etf_instruments',    label: 'ETF 维表',   desc: '场内基金元数据',                   group: 'etf',   defaultHiddenIfNoCap: false },
+  { key: 'etf_daily',          label: '日 K',       desc: 'ETF 日K线(原始价) · 可复权',        group: 'etf',   defaultHiddenIfNoCap: false },
+  { key: 'etf_minute',         label: '分钟 K',     desc: 'ETF 分钟K · 自选范围',             group: 'etf',   defaultHiddenIfNoCap: true },
+  { key: 'etf_adj',            label: '除权因子',   desc: 'ETF 分红/拆分复权因子',            group: 'etf',   defaultHiddenIfNoCap: true },
+  { key: 'etf_enriched',       label: 'Enriched',   desc: 'ETF 前复权价 + 技术指标',          group: 'etf',   defaultHiddenIfNoCap: false },
+  // ── 扩展 ──
+  { key: 'regime',             label: '市场环境',   desc: '每日环境状态 · 本地计算',          group: 'ext',   defaultHiddenIfNoCap: false },
+  { key: 'mainline',           label: '市场主线',   desc: '概念/行业涨停梯队 · 本地聚合',      group: 'ext',   defaultHiddenIfNoCap: false },
+  { key: 'depth5',             label: '五档盘口',   desc: 'sealed 真假涨停快照 · 盘后定版',    group: 'ext',   defaultHiddenIfNoCap: true },
+  { key: 'dragon_tiger',       label: '龙虎榜',     desc: '龙虎榜三榜 · fuyao 按日缓存',      group: 'ext',   defaultHiddenIfNoCap: false },
 ]
 
 const DEFAULT_ORDER = DATA_CARD_DEFS.map(d => d.key)
-/** 恢复默认时显示的卡片数量(按默认顺序取前 N 张) */
-const DEFAULT_VISIBLE_COUNT = 6
+
+/** 旧版扁平卡片 key → 新分组 key 的显隐/排序迁移表 */
+const LEGACY_KEY_MAP: Record<string, CardKey[]> = {
+  instruments: ['stock_instruments'],
+  daily: ['stock_daily'],
+  adj_factor: ['stock_adj'],
+  enriched: ['stock_enriched'],
+  financials: ['stock_financials'],
+  index: ['index_instruments', 'index_daily', 'index_enriched'],
+  etf: ['etf_instruments', 'etf_daily', 'etf_adj', 'etf_enriched'],
+  minute: ['stock_minute', 'etf_minute', 'index_minute'],
+  regime: ['regime'],
+}
+
+/** 新 key → 可能命中的旧 key(按优先级; 分钟K优先认旧 'minute') */
+const LEGACY_CANDIDATES: Partial<Record<CardKey, string[]>> = {
+  stock_instruments: ['instruments'],
+  stock_daily: ['daily'],
+  stock_minute: ['minute'],
+  stock_adj: ['adj_factor'],
+  stock_enriched: ['enriched'],
+  stock_financials: ['financials'],
+  index_instruments: ['index'],
+  index_daily: ['index'],
+  index_minute: ['minute'],
+  index_enriched: ['index'],
+  etf_instruments: ['etf'],
+  etf_daily: ['etf'],
+  etf_minute: ['minute'],
+  etf_adj: ['etf'],
+  etf_enriched: ['etf'],
+  regime: ['regime'],
+}
 
 const CAP_KEY_MAP: Partial<Record<CardKey, string>> = {
-  adj_factor: 'adj_factor',
-  minute: 'kline.minute.batch',
-  financials: 'financial',
+  stock_adj: 'adj_factor',
+  etf_adj: 'adj_factor',
+  stock_minute: 'kline.minute.batch',
+  etf_minute: 'kline.minute.batch',
+  index_minute: 'kline.minute.batch',
+  stock_financials: 'financial',
+  depth5: 'depth5.batch',
+}
+
+const GROUP_OF = new Map<CardKey, CardGroup>(DATA_CARD_DEFS.map(d => [d.key, d.group]))
+
+/** 卡片所属分组(供页面按组渲染) */
+export function cardGroupOf(key: CardKey): CardGroup {
+  return GROUP_OF.get(key) ?? 'ext'
 }
 
 /**
  * 读取卡片显隐状态。结合档位能力决定默认值:
- * - 用户显式设置过 → 用设置值
+ * - 用户显式设置过(新 key 或对应旧 key) → 用设置值
  * - 未设置 + defaultHidden → 隐藏(无条件默认隐藏)
  * - 未设置 + defaultHiddenIfNoCap + 当前无能力 → 隐藏
  * - 其他 → 显示
@@ -70,8 +138,12 @@ export function getCardVisibility(
   const override = storage.dataCardVisible.get({})
   const result: Record<string, boolean> = {}
   for (const def of DATA_CARD_DEFS) {
+    const legacy = LEGACY_CANDIDATES[def.key] ?? []
+    const legacyHit = legacy.find(k => k in override)
     if (def.key in override) {
       result[def.key] = override[def.key]
+    } else if (legacyHit !== undefined) {
+      result[def.key] = override[legacyHit]
     } else if (def.defaultHidden) {
       result[def.key] = false
     } else {
@@ -82,20 +154,27 @@ export function getCardVisibility(
 }
 
 /**
- * 读取卡片显示顺序。
- * - 用户拖拽设置过 → 用设置值(过滤掉已不存在的 key, 补齐新增的 key)
+ * 读取卡片显示顺序(组内相对顺序; 跨组顺序无意义, 页面按固定组序渲染)。
+ * - 用户拖拽设置过 → 用设置值(旧 key 展开为新 key, 去重; 补齐新增 key)
  * - 未设置 → 用 DATA_CARD_DEFS 默认顺序
  */
 export function getCardOrder(): CardKey[] {
-  const saved = storage.dataCardOrder.get([])
-  if (!saved.length) return [...DEFAULT_ORDER]
-  const known = new Set<CardKey>(DEFAULT_ORDER)
-  const ordered = saved.filter(k => known.has(k as CardKey)) as CardKey[]
-  // 补齐新增的 key(默认顺序里新增的卡片追加到末尾)
-  for (const k of DEFAULT_ORDER) {
-    if (!ordered.includes(k)) ordered.push(k)
+  const saved = storage.dataCardOrder.get([]) as string[]
+  const known = new Set<string>(DEFAULT_ORDER)
+  const expanded: CardKey[] = []
+  const push = (k: CardKey) => { if (!expanded.includes(k)) expanded.push(k) }
+  if (saved.length) {
+    for (const raw of saved) {
+      if (known.has(raw)) {
+        push(raw as CardKey)
+      } else {
+        for (const k of LEGACY_KEY_MAP[raw] ?? []) push(k)
+      }
+    }
   }
-  return ordered
+  // 补齐未出现的 key(新增卡片按默认顺序追加)
+  for (const k of DEFAULT_ORDER) push(k)
+  return expanded
 }
 
 export function PageSettingsModal({
@@ -120,14 +199,13 @@ export function PageSettingsModal({
   const toggle = (key: CardKey) => persistVisible({ ...visible, [key]: !(visible[key] ?? true) })
 
   const reset = () => {
-    // 恢复默认: 默认顺序 + 仅勾选前 5 张卡片, 其余隐藏
-    const defaultOrder = [...DEFAULT_ORDER]
+    // 恢复默认: 默认顺序 + 除 defaultHidden 外全部显示
     const defaultVisible: Record<string, boolean> = {}
-    defaultOrder.forEach((k, i) => { defaultVisible[k] = i < DEFAULT_VISIBLE_COUNT })
+    for (const def of DATA_CARD_DEFS) defaultVisible[def.key] = !def.defaultHidden
     storage.dataCardVisible.set(defaultVisible)
-    storage.dataCardOrder.set(defaultOrder)
+    storage.dataCardOrder.set([...DEFAULT_ORDER])
     setVisible(defaultVisible)
-    setOrder(defaultOrder)
+    setOrder([...DEFAULT_ORDER])
     window.dispatchEvent(new CustomEvent('data-card-visible-change'))
   }
 
@@ -136,46 +214,61 @@ export function PageSettingsModal({
     useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
   )
 
+  const defByKey = new Map(DATA_CARD_DEFS.map(d => [d.key, d]))
+
   const handleDragEnd = (event: DragEndEvent) => {
     const { active, over } = event
     if (!over || active.id === over.id) return
     const oldIdx = order.indexOf(active.id as CardKey)
     const newIdx = order.indexOf(over.id as CardKey)
     if (oldIdx < 0 || newIdx < 0) return
+    // 只允许组内排序 — 跨组拖动视为无效(页面按固定组序渲染)
+    if (cardGroupOf(active.id as CardKey) !== cardGroupOf(over.id as CardKey)) return
     persistOrder(arrayMove(order, oldIdx, newIdx))
   }
-
-  // 按 order 排序卡片定义
-  const defByKey = new Map(DATA_CARD_DEFS.map(d => [d.key, d]))
-  const orderedDefs = order.map(k => defByKey.get(k)!).filter(Boolean)
 
   return (
     <div className="space-y-2.5">
       <p className="text-xs text-secondary leading-relaxed">
-        拖动手柄调整卡片顺序,勾选控制显隐。未勾选的卡片将隐藏,不影响数据本身。
+        拖动手柄调整组内卡片顺序,勾选控制显隐。未勾选的卡片将隐藏,不影响数据本身。
       </p>
       <DndContext
         sensors={sensors}
         collisionDetection={closestCenter}
         onDragEnd={handleDragEnd}
       >
-        <SortableContext items={order} strategy={verticalListSortingStrategy}>
-          <div className="space-y-1.5">
-            {orderedDefs.map((def) => {
-              const on = visible[def.key] ?? true
-              return (
-                <SortableCardRow
-                  key={def.key}
-                  id={def.key}
-                  label={def.label}
-                  desc={def.desc}
-                  on={on}
-                  onToggle={() => toggle(def.key)}
-                />
-              )
-            })}
-          </div>
-        </SortableContext>
+        <div className="space-y-4">
+          {DATA_CARD_GROUPS.map((group) => {
+            const groupKeys = order.filter(k => cardGroupOf(k) === group.key)
+            if (!groupKeys.length) return null
+            return (
+              <div key={group.key}>
+                <div className="text-[10px] font-medium uppercase tracking-wider text-muted mb-1.5">
+                  {group.label}
+                </div>
+                <SortableContext items={groupKeys} strategy={verticalListSortingStrategy}>
+                  <div className="space-y-1.5">
+                    {groupKeys.map((key) => {
+                      const def = defByKey.get(key)
+                      if (!def) return null
+                      const on = visible[def.key] ?? true
+                      return (
+                        <SortableCardRow
+                          key={def.key}
+                          id={def.key}
+                          label={def.label}
+                          desc={def.desc}
+                          on={on}
+                          onToggle={() => toggle(def.key)}
+                        />
+                      )
+                    })}
+                  </div>
+                </SortableContext>
+              </div>
+            )
+          })}
+        </div>
       </DndContext>
       <div className="flex items-center justify-end pt-1">
         <button

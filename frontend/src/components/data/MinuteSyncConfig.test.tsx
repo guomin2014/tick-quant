@@ -6,6 +6,7 @@ import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { api, type MinuteGapRow, type Preferences } from '@/lib/api'
 import { QK } from '@/lib/queryKeys'
+import { cnToday } from '@/lib/kline'
 import { MinuteSyncConfig } from './MinuteSyncConfig'
 
 vi.mock('@/lib/api', () => ({ api: {
@@ -84,9 +85,9 @@ afterEach(async () => {
   host.remove()
 })
 
-async function render(hasCap = true) {
+async function render(hasCap = true, asset: 'stock' | 'etf' | 'index' = 'stock') {
   await act(async () => root.render(<MemoryRouter><QueryClientProvider client={client}>
-    <MinuteSyncConfig hasCap={hasCap} onJobStart={onJobStart} />
+    <MinuteSyncConfig hasCap={hasCap} asset={asset} onJobStart={onJobStart} />
   </QueryClientProvider></MemoryRouter>))
   await settle()
 }
@@ -223,16 +224,19 @@ it('分页限制单页记录, 刷新后记录减少仍能显示有效页', async
   await click('下一页')
   await click('下一页')
   expect(host.textContent).toContain('000024.SZ')
-  await act(async () => { client.setQueryData(QK.minuteGaps, { ...report, gaps: rows.slice(0, 1) }) })
+  const today = cnToday()
+  await act(async () => {
+    client.setQueryData(
+      [...QK.minuteGaps, 'range', today, today],
+      { ...report, gaps: rows.slice(0, 1) },
+    )
+  })
   await settle()
   expect(host.textContent).toContain('000001.SZ')
 })
 
-it('手动获取仍使用分段天数并通知任务, 清空必须经过二次确认', async () => {
+it('清空分钟K数据必须经过二次确认', async () => {
   await render()
-  await click('单次获取 20 天')
-  expect(api.syncMinute).toHaveBeenCalledWith(20, true)
-  expect(onJobStart).toHaveBeenCalledWith('minute-job')
   await click('清空分钟K数据')
   expect(api.clearMinute).not.toHaveBeenCalled()
   expect(host.textContent).toContain('确认清空分钟K数据？')
@@ -281,8 +285,9 @@ it('按日期范围拉取遇到任务冲突时保留输入，便于重试', asyn
 
 it('无分钟能力时禁用拉取和补齐, 仍能查看本地体检结果', async () => {
   await render(false)
-  expect([...host.querySelectorAll('button')].find(b => b.textContent?.includes('单次获取'))?.disabled).toBe(true)
   expect(host.querySelector<HTMLInputElement>('input[name="start_date"]')?.disabled).toBe(true)
+  expect([...host.querySelectorAll('button')].find(b => b.textContent?.includes('拉取所选范围'))?.disabled).toBe(true)
+  expect(host.querySelector<HTMLButtonElement>('form button[type="submit"]')?.disabled).toBe(true)
   await click('数据体检')
   const repairs = [...host.querySelectorAll('button')].filter(b => b.textContent?.includes('尝试补齐'))
   expect(repairs.length).toBeGreaterThan(0)
@@ -379,7 +384,7 @@ it('体检覆盖失败和空结果状态', async () => {
   await click('数据体检')
   expect(host.textContent).toContain('未发现分钟数据缺口')
   vi.mocked(api.minuteGaps).mockRejectedValueOnce(new Error('无法读取分钟分区'))
-  await click('重新体检')
+  await click('普通体检')
   expect(host.textContent).toContain('体检失败')
   expect(host.textContent).toContain('无法读取分钟分区')
 })
@@ -403,7 +408,7 @@ it('旧版前复权库展示迁移入口，未收敛与已完成分别给出清�
   await click('迁为原始价')
   expect(host.textContent).toContain('已完成迁移')
   expect(host.textContent).toContain('原始价基准')
-  expect(host.textContent).toContain('原始价存储（读取时自动复权）')
+  expect(host.textContent).toContain('自动实时投影')
   expect([...host.querySelectorAll('button')].some(b => b.textContent?.includes('迁为原始价'))).toBe(false)
 })
 
@@ -412,10 +417,11 @@ it('单独展示和清空 ETF 分钟K，需明确切换资产', async () => {
     minute: null,
     etf_minute: { rows: 0, trading_days: 2, earliest_date: '2026-10-19', latest_date: '2026-10-20', raw_basis: true },
   } as Awaited<ReturnType<typeof api.dataStatus>>)
-  await render()
-  expect(host.textContent).toContain('ETF 分钟 K 覆盖')
+  await render(true, 'etf')
+  expect(host.textContent).toContain('ETF分钟 K 覆盖')
   await click('清空分钟K数据')
   const choices = host.querySelectorAll<HTMLInputElement>('input[name="clear-minute"]')
+  expect(choices).toHaveLength(3)
   expect(choices[0].checked).toBe(true)
   await act(async () => choices[1].click())
   expect(api.clearMinute).not.toHaveBeenCalled()
@@ -423,20 +429,16 @@ it('单独展示和清空 ETF 分钟K，需明确切换资产', async () => {
   expect(api.clearMinute).toHaveBeenCalledExactlyOnceWith('etf')
 })
 
-it('ETF 体检与股票隔离，补拉传入 ETF 类型', async () => {
-  const etf = { ...rows[0], symbol: '518880.SH', actual_bars: 240, covered_bars: 239, missing_bars: 1 }
-  vi.mocked(api.minuteGaps).mockImplementation(async params =>
-    params?.asset_type === 'etf' ? { ...report, gaps: [etf] } : report)
-  await render()
+it('体检按卡片资产扫描, 缺口行携带资产标签并透传补拉', async () => {
+  const etf = { ...rows[0], symbol: '518880.SH', asset_type: 'etf' as const, actual_bars: 240, covered_bars: 239, missing_bars: 1 }
+  vi.mocked(api.minuteGaps).mockResolvedValue({ ...report, gaps: [etf] })
+  await render(true, 'etf')
   await click('数据体检')
-  await click('ETF 体检')
-  expect(api.minuteGaps).toHaveBeenLastCalledWith({ limit: 2000, asset_type: 'etf' })
+  expect(api.minuteGaps).toHaveBeenLastCalledWith(expect.objectContaining({ limit: 2000, asset_type: 'etf' }))
   expect(host.textContent).toContain('518880.SH')
-  expect(host.textContent).toContain('239/240')
-  expect(host.textContent).not.toContain('000001.SZ')
+  expect(host.textContent).toContain('ETF')
   await click('一键补齐')
-  expect(api.repairMinuteGaps).toHaveBeenCalledWith([{ symbol: etf.symbol, date: etf.date }], 'etf')
-  await click('股票体检')
-  expect(host.textContent).toContain('000001.SZ')
-  expect(host.textContent).not.toContain('518880.SH')
+  expect(api.repairMinuteGaps).toHaveBeenCalledWith([
+    { symbol: etf.symbol, date: etf.date, asset_type: 'etf' },
+  ])
 })

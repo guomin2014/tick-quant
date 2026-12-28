@@ -1,6 +1,6 @@
 import { useState, useEffect, useId, useRef } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Loader2, Trash2, Download, Calendar, SlidersHorizontal, Activity, RefreshCw, Database } from 'lucide-react'
+import { Loader2, Trash2, Download, SlidersHorizontal, Activity, RefreshCw, Database } from 'lucide-react'
 import { api } from '@/lib/api'
 import { QK } from '@/lib/queryKeys'
 import { cnToday } from '@/lib/kline'
@@ -9,8 +9,17 @@ import { MinuteGapPanel } from '@/components/data/MinuteGapPanel'
 
 const DATE_INPUT_CLASS = 'mt-1.5 min-h-11 w-full min-w-0 rounded-btn border border-border bg-base px-3 text-sm text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/60 disabled:opacity-50'
 
+const ASSET_LABEL = { stock: '个股', etf: 'ETF', index: '指数' } as const
+const MINUTE_ASSET = ['stock', 'etf', 'index'] as const
+
 // hasCap: 分钟K能力当前是否可用 (路由矩阵判定, 生效源含插件/自定义源)
-export function MinuteSyncConfig({ hasCap, onJobStart, onClose }: { hasCap: boolean; onJobStart?: (jobId: string) => void; onClose?: () => void }) {
+// asset: 当前卡片对应的资产 — 只改变展示口径(覆盖统计/范围说明), 同步设置本身全资产共用
+export function MinuteSyncConfig({ hasCap, asset = 'stock', onJobStart, onClose }: {
+  hasCap: boolean
+  asset?: 'stock' | 'etf' | 'index'
+  onJobStart?: (jobId: string) => void
+  onClose?: () => void
+}) {
   const [tab, setTab] = useState<'sync' | 'health'>('sync')
   const tabId = useId()
   const syncTabRef = useRef<HTMLButtonElement>(null)
@@ -32,9 +41,21 @@ export function MinuteSyncConfig({ hasCap, onJobStart, onClose }: { hasCap: bool
       qc.invalidateQueries({ queryKey: QK.minuteGaps })
     },
   })
-  const [gapAsset, setGapAsset] = useState<'stock' | 'etf'>('stock')
   const etfStats = dataStatus.data?.etf_minute
+  const indexStats = dataStatus.data?.index_minute
+  const assetStats = asset === 'etf' ? etfStats : asset === 'index' ? indexStats : dataStatus.data?.minute
   const minuteStats = dataStatus.data?.minute ?? etfStats
+  const assetLabel = ASSET_LABEL[asset]
+  const dailyLatest = {
+    stock: dataStatus.data?.daily?.latest_date,
+    etf: dataStatus.data?.etf_daily?.latest_date,
+    index: dataStatus.data?.index_daily?.latest_date,
+  }[asset]
+  const assetScopeNote = {
+    stock: '个股分钟K覆盖全市场个股；自选 ETF/指数见对应卡片。',
+    etf: 'ETF分钟K仅覆盖自选池中的场内基金；个股为全市场。',
+    index: '指数分钟K仅覆盖自选指数，价格不复权。',
+  }[asset]
   const hasMinuteData = (minuteStats?.trading_days ?? 0) > 0
   const rawBasis = minuteStats?.raw_basis
   const update = useMutation({
@@ -78,7 +99,7 @@ export function MinuteSyncConfig({ hasCap, onJobStart, onClose }: { hasCap: bool
 
   // 清空分钟K数据 (二次确认)
   const [confirmClear, setConfirmClear] = useState(false)
-  const [clearAsset, setClearAsset] = useState<'stock' | 'etf'>('stock')
+  const [clearAsset, setClearAsset] = useState<'stock' | 'etf' | 'index'>('stock')
   const clearMutation = useMutation({
     mutationFn: () => api.clearMinute(clearAsset),
     onSuccess: () => {
@@ -90,19 +111,6 @@ export function MinuteSyncConfig({ hasCap, onJobStart, onClose }: { hasCap: bool
   const followMinuteJob = ({ job_id }: { job_id: string }) => {
     qc.invalidateQueries({ queryKey: QK.pipelineJobs })
     if (job_id) onJobStart?.(job_id)
-  }
-
-  // 手动获取 (两个独立按钮, 各自指定天数, 不影响自动同步偏好)
-  const [fetchingMode, setFetchingMode] = useState<'' | '40d' | '1y'>('')
-  const handleFetch = (mode: '40d' | '1y') => {
-    if (!hasMinuteCap) return
-    // 单次获取 = 按「分段大小」拉一段 (向前扩展); 1年 = 拉365天按分段切多段
-    const fetchDays = mode === '40d' ? localSegment : 365
-    setFetchingMode(mode)
-    api.syncMinute(fetchDays, true).then((res) => {
-      qc.invalidateQueries({ queryKey: QK.dataStatus })
-      followMinuteJob(res)
-    }).finally(() => setFetchingMode(''))
   }
 
   const [reloadDate, setReloadDate] = useState('')
@@ -118,7 +126,7 @@ export function MinuteSyncConfig({ hasCap, onJobStart, onClose }: { hasCap: bool
     mutationFn: ({ start, end }: { start: string; end: string }) => api.syncMinuteRange(start, end),
     onSuccess: followMinuteJob,
   })
-  const startingJob = fetchingMode !== '' || reload.isPending || rangeFetch.isPending
+  const startingJob = reload.isPending || rangeFetch.isPending
   const today = cnToday()
   const rangeError = rangeStart > today || rangeEnd > today ? '日期最晚为今天。'
     : rangeStart && rangeEnd && rangeStart > rangeEnd ? '结束日期须在开始日期当天或之后。' : ''
@@ -174,15 +182,18 @@ export function MinuteSyncConfig({ hasCap, onJobStart, onClose }: { hasCap: bool
         tabIndex={0}
         className="min-h-0 flex-1 space-y-5 overflow-y-auto overscroll-contain p-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent/60 sm:p-5"
       >
-      {([['股票', dataStatus.data?.minute], ['ETF', etfStats]] as const).map(([asset, stats]) => stats && (
-        <div key={asset} className="space-y-1 text-xs leading-relaxed text-secondary">
-          <p>{asset} 分钟 K 覆盖 <span className="font-mono">{stats.earliest_date} 至 {stats.latest_date}</span>，有数据 {stats.trading_days} 日</p>
-          <p>完整 {stats.full_days ?? 0} 日 · 部分 {stats.partial_days ?? 0} 日 · 待核实 {stats.unknown_days ?? stats.trading_days} 日</p>
-          {stats.earliest_full && <p>完整日首尾 {stats.earliest_full} 和 {stats.latest_full}，中间可能有缺口。</p>}
-          {!!stats.checked_days && <p>已检查 {stats.checked_days} 日，合计 {stats.rows.toLocaleString()} 行，涉及 {stats.symbols_covered} 只。</p>}
+      {assetStats && (
+        <div className="space-y-1 text-xs leading-relaxed text-secondary">
+          <p>{assetLabel}分钟 K 覆盖 <span className="font-mono">{assetStats.earliest_date} 至 {assetStats.latest_date}</span>，有数据 {assetStats.trading_days} 日</p>
+          <p>完整 {assetStats.full_days ?? 0} 日 · 部分 {assetStats.partial_days ?? 0} 日 · 待核实 {assetStats.unknown_days ?? assetStats.trading_days} 日</p>
+          {assetStats.earliest_full && <p>完整日首尾 {assetStats.earliest_full} 和 {assetStats.latest_full}，中间可能有缺口。</p>}
+          {!!assetStats.checked_days && <p>已检查 {assetStats.checked_days} 日，合计 {assetStats.rows.toLocaleString()} 行，涉及 {assetStats.symbols_covered} 只。</p>}
           <p className="text-muted">按同日有成交的日 K 标的核对上午、下午各 120 个分钟。缺少对照或尚未检查的日期不能认定完整。</p>
         </div>
-      ))}
+      )}
+      <p className="text-[11px] leading-relaxed text-muted">
+        {assetScopeNote} 下方同步、获取与清空设置对全部分钟K资产（个股/ETF/指数）生效。
+      </p>
       {/* 区块 A: 自动同步 (盘后定时拉取的偏好设置) */}
       <div className="space-y-4 rounded-card border border-border bg-base/30 p-3 sm:p-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -354,7 +365,7 @@ export function MinuteSyncConfig({ hasCap, onJobStart, onClose }: { hasCap: bool
         </div>
         <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,10rem)_auto] sm:items-end">
           <label className="block min-w-0 text-xs text-secondary">
-            股票或 ETF 代码
+            股票 / ETF / 指数代码
             <input type="text" value={reloadCodes} disabled={!hasMinuteCap || reload.isPending}
               placeholder="留空 = 按拉取模式拉取全市场" autoComplete="off" spellCheck={false}
               aria-describedby={`${tabId}-reload-codes-help`}
@@ -374,7 +385,7 @@ export function MinuteSyncConfig({ hasCap, onJobStart, onClose }: { hasCap: bool
             {reload.isPending ? '正在启动…' : '开始重拉'}
           </button>
         </div>
-        <p id={`${tabId}-reload-codes-help`} className="text-xs text-secondary">多只标的用逗号或空格分隔；留空则按拉取模式拉取全市场当日标的（覆盖本地分钟记录）。</p>
+        <p id={`${tabId}-reload-codes-help`} className="text-xs text-secondary">多只标的用逗号或空格分隔；留空则按拉取模式拉取全市场当日标的（覆盖本地分钟记录）。指数按自选范围。</p>
         {!hasMinuteCap && <p className="text-xs text-secondary">配置可用的分钟数据源后即可重拉。</p>}
         {reload.isError && <p role="alert" className="rounded-btn border border-danger/30 bg-danger/5 px-3 py-2 text-xs text-foreground">{reload.error instanceof Error ? reload.error.message : '启动重拉失败，请重试。'}</p>}
         {reload.isSuccess && <p role="status" className="text-xs text-secondary">任务已启动，可在数据页查看进度。</p>}
@@ -382,47 +393,14 @@ export function MinuteSyncConfig({ hasCap, onJobStart, onClose }: { hasCap: bool
 
       {/* 区块 B: 手动获取 (一次性操作, 独立于上方自动同步开关) */}
       <div className="space-y-3">
-        <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-          <Download className="h-3 w-3 text-secondary" />
-          <span className="text-[11px] text-secondary font-medium">手动获取</span>
-          <span className="text-[10px] text-muted">不受自动同步开关影响</span>
-        </div>
-        <div className="grid grid-cols-2 gap-2">
-        <button
-          onClick={() => handleFetch('40d')}
-          disabled={!hasMinuteCap || startingJob}
-          className="inline-flex min-h-20 flex-col items-center justify-center gap-1 px-2 py-3 rounded-btn bg-accent/90 text-white text-xs font-medium hover:bg-accent disabled:opacity-40 transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/60 focus-visible:ring-offset-2 focus-visible:ring-offset-surface"
-        >
-          {fetchingMode === '40d' ? (
-            <><Loader2 className="h-3.5 w-3.5 animate-spin" /><span>获取中…</span></>
-          ) : (
-            <><Download className="h-3.5 w-3.5" /><span>单次获取 {localSegment} 天</span></>
-          )}
-        </button>
-        <button
-          onClick={() => handleFetch('1y')}
-          disabled={!hasMinuteCap || startingJob}
-          className="inline-flex min-h-20 flex-col items-center justify-center gap-1 px-2 py-3 rounded-btn border border-accent/30 bg-accent/5 text-accent text-xs font-medium hover:bg-accent/10 disabled:opacity-40 transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/60"
-        >
-          {fetchingMode === '1y' ? (
-            <><Loader2 className="h-3.5 w-3.5 animate-spin" /><span>分段获取中…</span></>
-          ) : (
-            <><Calendar className="h-3.5 w-3.5" /><span>获取最近 1 年</span><span className="text-[9px] opacity-70">分段拉取</span></>
-          )}
-        </button>
-        </div>
-        <div className="text-[11px] text-muted leading-relaxed">
-          A股标的 · {rawBasis ? '原始价存储（读取时自动复权）' : '旧版前复权价格'} · 从本地最早数据向前叠加 ·{' '}
-          均按上方「分段大小」分段拉取、每段即落盘
-        </div>
-        <form aria-labelledby={`${tabId}-range-title`} className="space-y-3 border-t border-border/60 pt-4"
+        <form aria-labelledby={`${tabId}-range-title`} className="space-y-3"
           onSubmit={event => {
             event.preventDefault()
             if (canFetchRange) rangeFetch.mutate({ start: rangeStart, end: rangeEnd })
           }}>
           <div className="space-y-1">
             <h3 id={`${tabId}-range-title`} className="text-sm font-medium text-foreground">按日期范围拉取</h3>
-            <p className="text-xs leading-relaxed text-secondary">分段获取股票和自选中的 ETF，包含起止两天，可选同一天。</p>
+            <p className="text-xs leading-relaxed text-secondary">分段获取个股全市场与自选 ETF/指数，包含起止两天，可选同一天。</p>
           </div>
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] sm:items-end">
             <label className="block min-w-0 text-xs text-secondary">
@@ -452,6 +430,7 @@ export function MinuteSyncConfig({ hasCap, onJobStart, onClose }: { hasCap: bool
         </form>
       </div>
       </div>
+
       <div
         role="tabpanel"
         id={`${tabId}-health-panel`}
@@ -460,18 +439,8 @@ export function MinuteSyncConfig({ hasCap, onJobStart, onClose }: { hasCap: bool
         tabIndex={0}
         className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent/60 sm:p-5"
       >
-        <div className="mb-3 flex gap-2" role="group" aria-label="体检资产">
-          {(['stock', 'etf'] as const).map(asset => (
-            <button
-              type="button" key={asset} aria-pressed={gapAsset === asset}
-              onClick={() => setGapAsset(asset)}
-              className="rounded-btn border border-border px-3 py-1.5 text-xs text-secondary aria-pressed:border-accent/60 aria-pressed:bg-accent/10 aria-pressed:text-accent"
-            >
-              {asset === 'stock' ? '股票体检' : 'ETF 体检'}
-            </button>
-          ))}
-        </div>
-        <MinuteGapPanel key={gapAsset} asset={gapAsset} hasCap={hasMinuteCap} onReload={selectReloadTarget} />
+        {/* 体检只扫描当前卡片对应的资产分区 (个股全市场 / 自选ETF / 自选指数) */}
+        <MinuteGapPanel asset={asset} anchorDate={dailyLatest ?? undefined} hasCap={hasMinuteCap} onReload={selectReloadTarget} />
       </div>
       <div className="flex shrink-0 items-center justify-between gap-3 border-t border-border bg-base/20 px-4 py-3 sm:px-5">
       {/* 区块 C: 清空 (危险操作, 独立分隔) */}
@@ -494,16 +463,16 @@ export function MinuteSyncConfig({ hasCap, onJobStart, onClose }: { hasCap: bool
           <div className="relative rounded-card border border-border bg-surface shadow-2xl mx-4 px-6 py-5 max-w-sm w-full space-y-4">
             <div className="text-sm text-foreground text-center font-medium">确认清空分钟K数据？</div>
             <div className="flex justify-center gap-5 text-xs">
-              {(['stock', 'etf'] as const).map(asset => (
-                <label key={asset} className="flex items-center gap-1.5">
-                  <input type="radio" name="clear-minute" checked={clearAsset === asset}
-                    disabled={clearMutation.isPending} onChange={() => setClearAsset(asset)} />
-                  {asset === 'stock' ? '股票' : 'ETF'}
+              {MINUTE_ASSET.map(a => (
+                <label key={a} className="flex items-center gap-1.5">
+                  <input type="radio" name="clear-minute" checked={clearAsset === a}
+                    disabled={clearMutation.isPending} onChange={() => setClearAsset(a)} />
+                  {ASSET_LABEL[a]}
                 </label>
               ))}
             </div>
             <div className="text-xs text-muted text-center leading-relaxed">
-              仅删除{clearAsset === 'stock' ? '股票' : 'ETF'}分钟 K，保留其他资产、日 K 和复权因子。删除后需要重新获取。
+              仅删除{ASSET_LABEL[clearAsset]}分钟 K，保留其他资产、日 K 和复权因子。删除后需要重新获取。
             </div>
             {clearMutation.error && <p role="alert" className="text-xs text-danger">{clearMutation.error.message}</p>}
             <div className="flex items-center justify-center gap-3">

@@ -65,12 +65,13 @@ import { setCurrentTotal as setAlertTotal, useUnreadAlerts } from '@/lib/monitor
 import { ExtensionSlot } from '@/extensions/ExtensionSlot'
 import './navigation/sidebar.css'
 
-// 核心四只指数 — 与后端 index_const.py 单一权威对齐 (前端展示层固定清单)
+// 核心五只指数 — 与后端 index_const.py 单一权威对齐 (前端展示层固定清单)
 export const CORE_INDEXES = [
   { symbol: '000001.SH', name: '上证指数' },
   { symbol: '399001.SZ', name: '深证成指' },
   { symbol: '399006.SZ', name: '创业板指' },
   { symbol: '000680.SH', name: '科创综指' },
+  { symbol: '899050.BJ', name: '北证50' },
 ] as const
 
 type CoreIndex = (typeof CORE_INDEXES)[number]

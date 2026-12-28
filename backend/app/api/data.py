@@ -215,11 +215,12 @@ def repair_integrity(body: IntegrityRepairIn, request: Request) -> dict:
 
 # 表统计仍沿用 TTL + 写入事件失效; 请求只返回快照, 重统计由单个后台线程执行。
 _TABLE_TTLS = {
-    name: 120.0 if name in {"minute", "etf_minute"} else 30.0
+    name: 120.0 if name in {"minute", "etf_minute", "index_minute"} else 30.0
     for name in (
         "daily", "enriched", "index_daily", "index_enriched", "index_instruments",
-        "etf_daily", "etf_enriched", "etf_instruments", "minute", "etf_minute", "adj_factor",
-        "instruments", "financials",
+        "etf_daily", "etf_enriched", "etf_instruments", "minute", "etf_minute",
+        "index_minute", "etf_adj_factor", "mainline", "depth5", "dragon_tiger",
+        "adj_factor", "instruments", "financials",
     )
 }
 _status_cache = DataStatusCache({**_TABLE_TTLS, "storage": 60.0, "last_runs": float("inf")})
@@ -230,6 +231,7 @@ def invalidate_data_cache(table: str | None = None, *, discard_stale: bool = Fal
     _status_cache.invalidate(table, discard_stale=discard_stale)
     if table == "minute":
         _status_cache.invalidate("etf_minute", discard_stale=discard_stale)
+        _status_cache.invalidate("index_minute", discard_stale=discard_stale)
 
 
 def invalidate_storage_cache() -> None:
@@ -517,12 +519,14 @@ def _safe_aggregate_adj_factor(repo) -> dict | None:
         return None
 
 
-def _safe_aggregate_minute(repo, asset_type: Literal["stock", "etf"] = "stock") -> dict | None:
+def _safe_aggregate_minute(repo, asset_type: Literal["stock", "etf", "index"] = "stock") -> dict | None:
     """只读日期和对应的覆盖摘要，不扫描全量分钟行情。"""
     from app.services.minute_adjust import minute_basis_is_raw
     from app.services.minute_coverage import summary
 
-    minute_dir = repo.store.data_dir / ("kline_etf_minute" if asset_type == "etf" else "kline_minute")
+    minute_dir = repo.store.data_dir / {
+        "etf": "kline_etf_minute", "index": "kline_index_minute",
+    }.get(asset_type, "kline_minute")
     dates = []
     for part in minute_dir.glob("date=*/part.parquet"):
         try:
@@ -543,6 +547,107 @@ def _safe_aggregate_minute(repo, asset_type: Literal["stock", "etf"] = "stock") 
 
 def _safe_aggregate_etf_minute(repo) -> dict | None:
     return _safe_aggregate_minute(repo, "etf")
+
+
+def _safe_aggregate_index_minute(repo) -> dict | None:
+    return _safe_aggregate_minute(repo, "index")
+
+
+def _safe_aggregate_etf_adj_factor(repo) -> dict | None:
+    """ETF 除权因子统计 — adj_factor_etf/all.parquet 经 DuckDB 视图读取。"""
+    try:
+        row = repo.execute_one(
+            """SELECT count(*) AS rows,
+                      count(DISTINCT symbol) AS symbols,
+                      count(DISTINCT trade_date) AS trading_days,
+                      min(trade_date) AS earliest,
+                      max(trade_date) AS latest
+               FROM adj_factor_etf"""
+        )
+    except Exception as e:  # noqa: BLE001
+        logger.debug("aggregate etf_adj_factor failed: %s", e)
+        return None
+    if not row or not row[0]:
+        return None
+    return {
+        "rows": int(row[0]),
+        "symbols_covered": int(row[1] or 0),
+        "trading_days": int(row[2] or 0),
+        "earliest_date": str(row[3]) if row[3] else None,
+        "latest_date": str(row[4]) if row[4] else None,
+    }
+
+
+def _safe_aggregate_mainline(repo) -> dict | None:
+    """市场主线统计 — mainline_history 单 parquet, 读元数据级聚合。"""
+    path = repo.store.data_dir / "mainline_history" / "part.parquet"
+    if not path.exists():
+        return None
+    try:
+        import polars as pl
+        df = pl.read_parquet(path, glob=False)
+    except Exception as e:  # noqa: BLE001
+        logger.debug("aggregate mainline failed: %s", e)
+        return None
+    if df.is_empty() or "date" not in df.columns:
+        return None
+    dates = df["date"].unique().sort()
+    members = df["member"].n_unique() if "member" in df.columns else 0
+    return {
+        "rows": df.height,
+        "symbols_covered": members,
+        "trading_days": dates.len(),
+        "earliest_date": str(dates[0]),
+        "latest_date": str(dates[-1]),
+    }
+
+
+def _safe_aggregate_depth5(repo) -> dict | None:
+    """五档盘口 sealed 分区统计 — 只数分区日期, 行数走 DuckDB 视图(失败降级)。"""
+    data_dir = repo.store.data_dir
+    dates = []
+    for part in (data_dir / "depth5").glob("date=*/part.parquet"):
+        try:
+            dates.append(part.parent.name[5:])
+        except (ValueError, IndexError):
+            continue
+    dates = sorted(d for d in dates if d)
+    if not dates:
+        return None
+    rows = symbols = 0
+    try:
+        row = repo.execute_one("SELECT count(*), count(DISTINCT symbol) FROM depth5")
+        if row:
+            rows, symbols = int(row[0] or 0), int(row[1] or 0)
+    except Exception as e:  # noqa: BLE001
+        logger.debug("aggregate depth5 rows failed: %s", e)
+    return {
+        "rows": rows,
+        "symbols_covered": symbols,
+        "trading_days": len(dates),
+        "earliest_date": dates[0],
+        "latest_date": dates[-1],
+    }
+
+
+def _safe_aggregate_dragon_tiger(repo) -> dict | None:
+    """龙虎榜缓存统计 — dragon_tiger/date=*.json 按日缓存, 当日不落盘。"""
+    data_dir = repo.store.data_dir
+    dates = []
+    for f in (data_dir / "dragon_tiger").glob("date=*.json"):
+        day = f.name[5:-5]
+        if len(day) == 10:
+            dates.append(day)
+    dates = sorted(dates)
+    if not dates:
+        return None
+    return {
+        "rows": 0,
+        "symbols_covered": 0,
+        "trading_days": len(dates),
+        "earliest_date": dates[0],
+        "latest_date": dates[-1],
+    }
 
 
 def _safe_aggregate_financials(repo) -> dict | None:
@@ -634,6 +739,9 @@ def _compute_storage(data_dir: Path) -> dict:
         "minute": data_dir / "kline_minute",
         "etf_minute": data_dir / "kline_etf_minute",
         "index_minute": data_dir / "kline_index_minute",
+        "depth5": data_dir / "depth5",
+        "mainline_history": data_dir / "mainline_history",
+        "dragon_tiger": data_dir / "dragon_tiger",
         "adj_factor": data_dir / "adj_factor",
         "instruments": data_dir / "instruments",
         "ext_data": data_dir / "ext_data",
@@ -721,6 +829,11 @@ async def status(request: Request) -> dict:
         "etf_instruments": _safe_aggregate_etf_instruments,
         "minute": _safe_aggregate_minute,
         "etf_minute": _safe_aggregate_etf_minute,
+        "index_minute": _safe_aggregate_index_minute,
+        "etf_adj_factor": _safe_aggregate_etf_adj_factor,
+        "mainline": _safe_aggregate_mainline,
+        "depth5": _safe_aggregate_depth5,
+        "dragon_tiger": _safe_aggregate_dragon_tiger,
         "adj_factor": _safe_aggregate_adj_factor,
         "instruments": _safe_aggregate_instruments,
         "financials": _safe_aggregate_financials,
@@ -969,6 +1082,9 @@ _SCHEMA_VIEWS: dict[str, str] = {
     "etf_enriched": "kline_etf_enriched",
     "etf_instruments": "instruments_etf",
     "minute": "kline_minute",
+    "etf_minute": "kline_etf_minute",
+    "index_minute": "kline_index_minute",
+    "etf_adj_factor": "adj_factor_etf",
     "adj_factor": "adj_factor",
     "instruments": "instruments",
 }

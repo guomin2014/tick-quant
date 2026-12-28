@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Activity, Calendar, Loader2, Lock, RefreshCw } from 'lucide-react'
+import { Activity, Calendar, Loader2, RefreshCw } from 'lucide-react'
 import { api, type IndexInstrument, type KlineRow, type MinuteKlineRow } from '@/lib/api'
 import { QK } from '@/lib/queryKeys'
 import { useCapabilities } from '@/lib/useSharedQueries'
@@ -57,6 +57,7 @@ const PINNED_INDEXES = [
   { symbol: '399001.SZ', name: '深证成指' },
   { symbol: '399006.SZ', name: '创业板指' },
   { symbol: '000680.SH', name: '科创综指' },
+  { symbol: '899050.BJ', name: '北证50' },
 ]
 
 export function Indices() {
@@ -73,7 +74,8 @@ export function Indices() {
   const [selectedDate, setSelectedDate] = useState<string | null>(null)
   const [linkedPrice, setLinkedPrice] = useState<number | null>(null)
 
-  // 分时数据依赖分钟K批量数据 (kline.minute.batch)
+  // 分时不再以 kline.minute.batch 能力门控: 源挂掉时后端仍能返回本地分区
+  // 与快照累积分钟K, 能力只影响实时补拉, 不应隐藏本地数据。
   const caps = useCapabilities()
   const hasMinuteCap = !!caps.data?.capabilities?.['kline.minute.batch']
 
@@ -109,7 +111,7 @@ export function Indices() {
   const minute = useQuery({
     queryKey: QK.indexMinute(selectedSymbol, selectedDate ?? ''),
     queryFn: () => api.indexMinute(selectedSymbol, selectedDate ?? undefined),
-    enabled: !!selectedSymbol && !!selectedDate && hasMinuteCap,
+    enabled: !!selectedSymbol && !!selectedDate,
   })
 
   const syncDaily = useMutation({
@@ -351,36 +353,33 @@ export function Indices() {
                 />
               </div>
               <div className="min-w-0 lg:flex-1 lg:border-l lg:border-border lg:pl-3" style={{ height: 620 }}>
-                {!hasMinuteCap ? (
-                  <div className="flex h-full flex-col items-center justify-center gap-2 text-center">
-                    <Lock className="h-5 w-5 text-muted" />
-                    <div className="text-xs text-secondary">指数分时数据不可用</div>
-                    <div className="text-[10px] text-muted">分钟K(批量)数据不可用</div>
-                  </div>
-                ) : (
-                  <>
-                    {minute.isLoading && <div className="py-2 text-xs text-muted">分时加载中…</div>}
-                    {!minute.isLoading && minuteRows.length === 0 && (
-                      <div className="flex h-full items-center justify-center text-xs text-muted">
-                        暂无分时数据
-                      </div>
-                    )}
-                    {minuteRows.length > 0 && (
-                      <LightweightIntraday
-                        key={`${selectedSymbol}:${selectedDate}`}
-                        symbol={selectedSymbol}
-                        assetType="index"
-                        data={minuteRows}
-                        height={620}
-                        prevClose={prevClose}
-                        date={selectedDate ?? undefined}
-                        showLimitLines={false}
-                        showAvgLine={false}
-                        onPriceHover={setLinkedPrice}
-                      />
-                    )}
-                  </>
-                )}
+                <>
+                  {!hasMinuteCap && (
+                    <div className="pb-1 text-center text-[10px] text-muted">
+                      分钟源不可用，展示本地/快照数据
+                    </div>
+                  )}
+                  {minute.isLoading && <div className="py-2 text-xs text-muted">分时加载中…</div>}
+                  {!minute.isLoading && minuteRows.length === 0 && (
+                    <div className="flex h-full items-center justify-center text-xs text-muted">
+                      暂无分时数据
+                    </div>
+                  )}
+                  {minuteRows.length > 0 && (
+                    <LightweightIntraday
+                      key={`${selectedSymbol}:${selectedDate}`}
+                      symbol={selectedSymbol}
+                      assetType="index"
+                      data={minuteRows}
+                      height={620}
+                      prevClose={prevClose}
+                      date={selectedDate ?? undefined}
+                      showLimitLines={false}
+                      showAvgLine={false}
+                      onPriceHover={setLinkedPrice}
+                    />
+                  )}
+                </>
               </div>
             </div>
           )}

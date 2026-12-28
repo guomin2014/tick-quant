@@ -967,8 +967,9 @@ def _write_minute_partition(
                 existing = pl.concat([existing, buffered], how="diagonal_relaxed") if existing is not None else buffered
             audit.record(out, received, existing)
         written += incoming.height if missing_only else received.n_unique(subset=keys)
-    if synced_days and Path(minute_dir).name == "kline_minute":
-        # 正式分钟K已覆盖的 (日期, 标的) 从快照累积临时库移除, 未同步部分保留
+    if synced_days and Path(minute_dir).name in ("kline_minute", "kline_index_minute"):
+        # 正式分钟K已覆盖的 (日期, 标的) 从快照累积临时库移除, 未同步部分保留;
+        # 指数正式分区同样让位 (临时分区与个股共用, 符号空间不相交)。
         try:
             from app.services import snapshot_minutes
             snapshot_minutes.discard_synced(synced_days)
@@ -2033,7 +2034,7 @@ def reload_minute_day(
     rejected = 0
 
     for index, (asset_type, symbols) in enumerate(groups.items()):
-        table = "kline_etf_minute" if asset_type == "etf" else "kline_minute"
+        table = minute_table_for(asset_type)
         frames: list[pl.DataFrame] = []
 
         def collect(frame: pl.DataFrame, *, selected=symbols, collected=frames) -> None:

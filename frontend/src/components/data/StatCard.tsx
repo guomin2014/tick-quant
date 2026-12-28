@@ -21,6 +21,9 @@ export const CARD_META: Record<string, {
   minute:      { capKey: 'kline.minute.batch',      missingCapName: '分钟 K(批量)' },
   financials:  { capKey: 'financial',               missingCapName: '财务数据' },
   regime:      { capKey: '',                        missingCapName: '' },
+  mainline:    { capKey: '',                        missingCapName: '' },
+  depth5:      { capKey: 'depth5.batch',            missingCapName: '五档盘口' },
+  dragon_tiger:{ capKey: '',                        missingCapName: '' },
 }
 
 export function Pill({ label, value }: { label: string; value: number | string }) {
