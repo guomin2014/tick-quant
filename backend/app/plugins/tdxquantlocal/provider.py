@@ -296,12 +296,23 @@ def _minute_rows(
         close = _col("Close")
         if close is None:
             continue  # 停牌/无成交分钟, 不伪造
+        open_ = _col("Open")
+        high = _col("High")
+        low = _col("Low")
+        # 收盘集合竞价分钟的 open/close 可能略超 high/low (如指数 15:00 bar
+        # close 比 high 高 1 个最小变动价位), 以开收价钳制高低价保证 OHLC 自洽,
+        # 否则整行会被入库校验丢弃, 形成永远补不齐的缺口。
+        if open_ is not None:
+            if high is not None:
+                high = max(high, open_, close)
+            if low is not None:
+                low = min(low, open_, close)
         volume = _col("Volume")
         amount = _col("Amount")
         out.append({
             "symbol": symbol, "datetime": dt,
-            "open": _col("Open"), "high": _col("High"),
-            "low": _col("Low"), "close": close,
+            "open": open_, "high": high,
+            "low": low, "close": close,
             "volume": float(math.floor(volume / 100.0)) if volume is not None else None,
             "amount": amount * 10_000.0 if amount is not None else None,
         })

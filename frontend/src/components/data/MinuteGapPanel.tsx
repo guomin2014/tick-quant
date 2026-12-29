@@ -250,17 +250,6 @@ export function MinuteGapPanel({ hasCap = true, onReload, asset = 'all', anchorD
           )}
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          {all.length > 0 && (
-            <button
-              type="button"
-              onClick={() => repair.mutate(repairTargets)}
-              disabled={!hasCap || repairTargets.length === 0 || repair.isPending || jobRunning || gaps.isFetching}
-              className="inline-flex shrink-0 items-center gap-1.5 rounded-btn bg-accent/90 px-3 py-1.5 text-[11px] font-medium text-white hover:bg-accent disabled:opacity-40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/60"
-            >
-              {repair.isPending ? <Loader2 className="h-3 w-3 animate-spin" /> : <Download className="h-3 w-3" />}
-              {repair.isPending ? '正在启动…' : `一键补齐（${repairTargets.length} 条）`}
-            </button>
-          )}
           <button
             type="button"
             onClick={() => { setDeepOn(false); void gaps.refetch() }}
@@ -571,11 +560,15 @@ export function MinuteGapPanel({ hasCap = true, onReload, asset = 'all', anchorD
                   className="minute-gap-row px-3 py-2.5 text-[11px] hover:bg-elevated/40"
                 >
                   <div className="minute-gap-identity">
-                    <span className="break-all font-mono text-xs text-foreground">{g.symbol}</span>
+                    <span className="break-all font-mono text-xs text-foreground">
+                      {g.symbol}
+                      {/* 资产标签并入代码格: 宽屏下 identity/metrics 是 display:contents,
+                          每个子元素占一列, 独立标签会多占一列把操作按钮挤到第二行 */}
+                      {g.asset_type && (
+                        <span className="ml-1 rounded bg-elevated px-1 py-px text-[9px] text-muted">{ASSET_TAG[g.asset_type] ?? g.asset_type}</span>
+                      )}
+                    </span>
                     <span className="whitespace-nowrap font-mono text-secondary">{g.date}</span>
-                    {g.asset_type && (
-                      <span className="rounded bg-elevated px-1 py-px text-[9px] text-muted">{ASSET_TAG[g.asset_type] ?? g.asset_type}</span>
-                    )}
                   </div>
                   <dl className="minute-gap-metrics">
                     <div className="minute-gap-metric">
