@@ -48,6 +48,7 @@ import { SettingsModal } from '@/components/data/SettingsModal'
 import { ScheduleEditor } from '@/components/data/ScheduleEditor'
 import { ExtendHistoryPanel } from '@/components/data/ExtendHistoryPanel'
 import { RepairDailyPanel } from '@/components/data/RepairDailyPanel'
+import { DailyReloadPanel } from '@/components/data/DailyReloadPanel'
 import { DataIntegrityPanel } from '@/components/data/DataIntegrityPanel'
 import { EnrichedRebuildPanel } from '@/components/data/EnrichedRebuildPanel'
 import { FinancialSyncPanel } from '@/components/data/FinancialSyncPanel'
@@ -1210,13 +1211,20 @@ export function Data() {
 
       <AnimatePresence>
         {openSettings === 'daily' && (
-          <SettingsModal title="日 K · 向前扩展历史" onClose={() => setOpenSettings(null)}>
+          <SettingsModal title="日 K · 扩展与重拉" onClose={() => setOpenSettings(null)}>
             <ExtendHistoryPanel
               hasCap={hasDailyBatchCap}
               isRunning={!!activeJobId}
               earliestDate={s?.daily?.earliest_date ?? null}
               onStart={() => setOpenSettings(null)}
             />
+            <div className="mt-5 border-t border-border pt-4">
+              <DailyReloadPanel
+                hasCap={hasDailyBatchCap}
+                isRunning={!!activeJobId}
+                onStart={() => setOpenSettings(null)}
+              />
+            </div>
           </SettingsModal>
         )}
       </AnimatePresence>

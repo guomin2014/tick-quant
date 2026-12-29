@@ -1111,7 +1111,13 @@ def _run_tracked(fn, job_label: str) -> bool:
         try_acquire_run_slot,
     )
 
-    job_id, is_new = job_store.create()
+    # job_label → 任务类型键, 供同步历史显示中文名 (未知标签落 None 走前端推断)
+    kind = {
+        "daily_pipeline": "pipeline",
+        "instruments_sync": "instruments_sync",
+        "ETF 历史前复权核对": "etf_adj_check",
+    }.get(job_label)
+    job_id, is_new = job_store.create(kind=kind)
     if not is_new:
         logger.info("scheduled %s 跳过: 已有活跃任务在运行 (job_id=%s)", job_label, job_id)
         return False

@@ -44,10 +44,11 @@ async def trigger_pipeline_job(repo, capset, quote_service=None) -> dict:
     return await _submit_job(
         repo, quote_service,
         lambda progress: (lambda: daily_pipeline.run_now(repo, capset, on_progress=progress)),
+        kind="pipeline",
     )
 
 
-async def _submit_job(repo, quote_service, make_run) -> dict:
+async def _submit_job(repo, quote_service, make_run, *, kind: str | None = None) -> dict:
     """任务化执行公共机制: 单飞 create → 重任务槽 → 行情暂停 → 缓存失效。
 
     make_run(progress) 返回实际执行闭包(阻塞 IO + CPU, 在 executor 里跑)。
@@ -59,7 +60,7 @@ async def _submit_job(repo, quote_service, make_run) -> dict:
     job_store.reap_stale()
 
     # 单飞: 复用任何活跃 (pending∨running) 任务, is_new=False 时不再调度新任务
-    job_id, is_new = job_store.create()
+    job_id, is_new = job_store.create(kind=kind)
     if not is_new:
         return {"job_id": job_id, "reused": True}
 
@@ -128,6 +129,7 @@ async def run_adj_factor_now(request: Request) -> dict:
         repo,
         getattr(request.app.state, "quote_service", None),
         lambda progress: (lambda: daily_pipeline.run_adj_factor_sync(repo, capset, on_progress=progress)),
+        kind="adj_factor",
     )
 
 

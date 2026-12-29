@@ -1623,7 +1623,7 @@ async def trigger_minute_sync(
             raise HTTPException(status_code=403, detail="当前分钟数据源不可用, 请先在设置中配置可用数据源")
         raise HTTPException(status_code=403, detail="需要 Pro+ 权限")
     # 分钟K全市场同步是长任务(数据量是日K的 ~240 倍),用更宽松的卡死阈值
-    job_id, is_new = job_store.create(long_running=True)
+    job_id, is_new = job_store.create(long_running=True, kind="minute_sync")
     if not is_new:
         if explicit_request:
             raise HTTPException(status_code=409, detail="已有数据任务正在运行，请等待完成后再试")
@@ -2283,7 +2283,7 @@ async def extend_history(request: Request):
             try_acquire_run_slot,
         )
 
-        job_id, is_new = job_store.create(long_running=etf)
+        job_id, is_new = job_store.create(long_running=etf, kind="etf_extend" if etf else "extend_history")
         if not is_new:
             if etf:
                 raise HTTPException(status_code=409, detail="已有数据任务在运行，请完成后再获取 ETF 历史")
@@ -2383,7 +2383,7 @@ async def repair_daily(request: Request):
         )
         from app.services.repair_daily import run_repair_daily
 
-        job_id, is_new = job_store.create()
+        job_id, is_new = job_store.create(kind="repair_daily")
         if not is_new:
             return {"status": "reused", "job_id": job_id}
 
@@ -2432,6 +2432,104 @@ async def repair_daily(request: Request):
         raise HTTPException(status_code=500, detail=str(e)) from e
 
 
+@router.post("/reload_daily")
+async def reload_daily(request: Request):
+    """按日 / 按时间范围重拉日K — 覆盖写回上游返回的 (symbol,date)。
+
+    body: { "start_date": "YYYY-MM-DD", "end_date": "YYYY-MM-DD" (缺省=start),
+            "assets": ["stock","etf","index"] (缺省=["stock"]) }
+    返回 job_id,可轮询 /api/pipeline/jobs 查看进度。
+    """
+    import asyncio
+    import traceback as _tb
+    from datetime import date as _date
+    try:
+        body = await request.json()
+        raw = body.get("start_date")
+        if not raw:
+            raise HTTPException(status_code=400, detail="start_date 必填 (YYYY-MM-DD)")
+        try:
+            start_date = _date.fromisoformat(str(raw))
+            end_raw = body.get("end_date")
+            end_date = _date.fromisoformat(str(end_raw)) if end_raw else start_date
+        except ValueError:
+            raise HTTPException(status_code=400, detail="日期格式错误 (应为 YYYY-MM-DD)")
+        if start_date > end_date:
+            raise HTTPException(status_code=400, detail="起始日期不能晚于结束日期")
+        if start_date > cn_today():
+            raise HTTPException(status_code=400, detail="起始日期不能晚于今天")
+        assets = body.get("assets")
+        if assets is not None and (not isinstance(assets, list)
+                                   or not set(assets) <= {"stock", "etf", "index"}):
+            raise HTTPException(status_code=400, detail="assets 仅支持 stock/etf/index")
+
+        repo = request.app.state.repo
+        capset = request.app.state.capabilities
+
+        from app.data_providers.capability_set import Cap
+        if not capset.has(Cap.KLINE_DAILY_BATCH):
+            raise HTTPException(status_code=403, detail="需要 Pro+ 权限 (batch K-line)")
+
+        from app.api.data import invalidate_storage_cache
+        from app.services.pipeline_jobs import (
+            JobCancelledError,
+            job_store,
+            release_run_slot,
+            run_with_capacity,
+            try_acquire_run_slot,
+        )
+        from app.services.repair_daily import run_daily_reload
+
+        job_id, is_new = job_store.create(kind="daily_reload")
+        if not is_new:
+            return {"status": "reused", "job_id": job_id}
+
+        async def task() -> None:
+            if not try_acquire_run_slot(job_id):
+                job_store.fail(job_id, "已有数据任务在运行(或上一次任务卡死未结束),请稍后再试")
+                return
+            loop = asyncio.get_event_loop()
+            qs = getattr(request.app.state, "quote_service", None)
+
+            def progress(stage: str, pct: int, msg: str,
+                         stage_pct: int | None = None, skip_log: bool = False) -> None:
+                job_store.progress(job_id, stage, pct, msg,
+                                   stage_pct=stage_pct, skip_log=skip_log)
+
+            def _run() -> dict:
+                # 重拉运行期间暂停实时行情, 防止覆写同一批 parquet 竞态
+                if qs:
+                    with qs.paused():
+                        return run_daily_reload(repo, capset, start_date, end_date,
+                                                assets=assets, on_progress=progress)
+                return run_daily_reload(repo, capset, start_date, end_date,
+                                        assets=assets, on_progress=progress)
+
+            try:
+                result = await loop.run_in_executor(_long_task_executor, run_with_capacity, job_id, _run)
+                if "error" in result:
+                    job_store.fail(job_id, result["error"])
+                else:
+                    job_store.succeed(job_id, result)
+                invalidate_storage_cache()
+            except JobCancelledError:
+                invalidate_storage_cache()
+            except Exception as e:
+                logger.exception("reload_daily failed: job_id=%s", job_id)
+                job_store.fail(job_id, str(e))
+                invalidate_storage_cache()
+            finally:
+                release_run_slot(job_id)
+
+        asyncio.create_task(task())
+        return {"status": "started", "job_id": job_id}
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error("reload_daily error: %s\n%s", e, _tb.format_exc())
+        raise HTTPException(status_code=500, detail=str(e)) from e
+
+
 @router.post("/rebuild_enriched")
 async def rebuild_enriched(request: Request):
     """全量重算 enriched 表 — 不获取任何数据,仅基于已有 kline_daily + adj_factor 重算复权+指标。
@@ -2451,7 +2549,7 @@ async def rebuild_enriched(request: Request):
             try_acquire_run_slot,
         )
 
-        job_id, is_new = job_store.create()
+        job_id, is_new = job_store.create(kind="rebuild_enriched")
         if not is_new:
             return {"status": "reused", "job_id": job_id}
 

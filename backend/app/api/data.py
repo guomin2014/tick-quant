@@ -54,7 +54,8 @@ class IntegrityRepairIn(BaseModel):
     include_history: bool = False
 
 
-def _start_data_job(request: Request, operation: Callable, *, repair: bool, etf: bool = False) -> dict:
+def _start_data_job(request: Request, operation: Callable, *, repair: bool, etf: bool = False,
+                    kind: str | None = None) -> dict:
     from app.services.pipeline_jobs import (
         JobCancelledError,
         release_run_slot,
@@ -62,7 +63,10 @@ def _start_data_job(request: Request, operation: Callable, *, repair: bool, etf:
         try_acquire_run_slot,
     )
 
-    job_id, is_new = job_store.create(long_running=True) if etf else job_store.create()
+    job_id, is_new = (
+        job_store.create(long_running=True, kind=kind) if etf
+        else job_store.create(kind=kind)
+    )
     if not is_new:
         raise HTTPException(status_code=409, detail="已有数据任务正在运行, 请等待完成后再试")
 
@@ -135,6 +139,7 @@ def run_etf_sync(body: etf_sync.RequestSync, request: Request) -> dict:
         raise HTTPException(400, "请指定 ETF 代码或添加自选 ETF")
     return _start_data_job(
         request, lambda progress: etf_sync.sync(root, body, progress), repair=False, etf=True,
+        kind="etf_sync",
     )
 
 
@@ -187,7 +192,7 @@ def scan_integrity(body: IntegrityScanIn, request: Request) -> dict:
     return _start_data_job(request, lambda progress: run_check(
         root, lookback_days=body.lookback_days, asset_types=body.asset_types, on_progress=progress,
         capset=request.app.state.capabilities,
-    ), repair=False)
+    ), repair=False, kind="integrity_scan")
 
 
 @router.post("/integrity/repair")
@@ -211,7 +216,7 @@ def repair_integrity(body: IntegrityRepairIn, request: Request) -> dict:
     return _start_data_job(request, lambda progress: run_repair(
         state.repo, state.capabilities, body.report_id, on_progress=progress,
         include_history=body.include_history, source_available=available,
-    ), repair=True)
+    ), repair=True, kind="integrity_repair")
 
 # 表统计仍沿用 TTL + 写入事件失效; 请求只返回快照, 重统计由单个后台线程执行。
 _TABLE_TTLS = {

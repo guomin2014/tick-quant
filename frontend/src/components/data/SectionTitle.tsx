@@ -10,6 +10,39 @@ export function SectionTitle({ icon: Icon, children }: { icon: React.ComponentTy
   )
 }
 
+/** 任务类型 → 中文名; kind 缺省(历史任务)时按 result 字段推断 */
+const JOB_KIND_LABELS: Record<string, string> = {
+  pipeline: '盘后管道',
+  adj_factor: '除权因子同步',
+  minute_sync: '分钟K同步',
+  extend_history: '历史扩展',
+  etf_extend: 'ETF 历史扩展',
+  repair_daily: '日K修补',
+  daily_reload: '日K重拉',
+  rebuild_enriched: 'enriched 重建',
+  etf_sync: 'ETF 同步',
+  integrity_scan: '数据自检',
+  integrity_repair: '数据修补',
+  etf_adj_check: 'ETF 前复权核对',
+  instruments_sync: '维表同步',
+}
+
+function jobKindLabel(job: { kind?: string | null; result?: Record<string, any> | null }): string {
+  if (job.kind && JOB_KIND_LABELS[job.kind]) return JOB_KIND_LABELS[job.kind]
+  const r = job.result
+  if (r && typeof r === 'object') {
+    if (r.etf_sync) return 'ETF 同步'
+    if (r.etf_repaired != null) return 'ETF 数据修补'
+    if (r.adj_factor_symbols != null || r.adj_factor_rows != null || r.adj_written != null) {
+      if (r.daily_days == null) return '除权因子同步'
+    }
+    if (r.minute_rows != null || r.coverage_by_day != null) return '分钟K同步'
+    if (r.instruments_rows != null) return '维表同步'
+    if (r.daily_days != null || r.enriched_days != null) return '盘后管道'
+  }
+  return '数据任务'
+}
+
 export function HistoryRow({ job, onClick }: { job: any; onClick: () => void }) {
   const statusIcon = {
     succeeded: { icon: CheckCircle2, color: 'text-bear' },
@@ -27,7 +60,10 @@ export function HistoryRow({ job, onClick }: { job: any; onClick: () => void }) 
       <div className="flex items-center gap-3 min-w-0">
         <Icon className={`h-4 w-4 shrink-0 ${statusIcon.color} ${(statusIcon as any).spinning ? 'animate-spin' : ''}`} />
         <div className="min-w-0">
-          <div className="font-mono text-xs text-foreground">{job.id}</div>
+          <div className="text-xs text-foreground">
+            {jobKindLabel(job)}
+            <span className="ml-2 font-mono text-[10px] text-muted">{job.id}</span>
+          </div>
           <div className="text-[11px] text-muted">
             {job.started_at ? new Date(job.started_at).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }) : '—'}
             {' · '}

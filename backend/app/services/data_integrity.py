@@ -710,7 +710,7 @@ def launch_integrity_repair(
         try_acquire_run_slot,
     )
 
-    job_id, is_new = job_store.create()
+    job_id, is_new = job_store.create(kind="integrity_repair")
     if not is_new:
         return job_id, False
 

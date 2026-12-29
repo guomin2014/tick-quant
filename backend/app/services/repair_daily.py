@@ -232,6 +232,170 @@ def _refresh_market_statistics(repo, start: date, emit) -> None:
             market_mainline.replace_mainline_range(root, start, end, kind, rows)
 
 
+def _reload_universe(repo: KlineRepository, asset_type: str, start: date, end: date) -> list[str]:
+    """重拉标的清单: 当前维表 ∪ 区间内本地分区出现过的标的 (含已退市)。"""
+    import polars as pl
+
+    from app.parquet import partition_parquet_files
+    from app.repository import daily_dirname
+
+    symbols: set[str] = set()
+    instruments = repo.get_instruments_asset(asset_type)
+    if not instruments.is_empty() and "symbol" in instruments.columns:
+        symbols.update(instruments["symbol"].drop_nulls().to_list())
+    base = Path(repo.store.data_dir) / daily_dirname(asset_type)
+    for part in base.glob("date=*"):
+        try:
+            day = date.fromisoformat(part.name[5:])
+        except ValueError:
+            continue
+        if not start <= day <= end:
+            continue
+        for path in partition_parquet_files(part):
+            try:
+                symbols.update(
+                    pl.read_parquet(path, glob=False, columns=["symbol"])["symbol"].drop_nulls().to_list()
+                )
+            except (OSError, pl.exceptions.PolarsError):
+                continue
+    return sorted(symbols)
+
+
+def run_daily_reload(
+    repo: KlineRepository,
+    capset: CapabilitySet,
+    start_date: date,
+    end_date: date,
+    assets: list[str] | None = None,
+    on_progress: Callable | None = None,
+) -> dict:
+    """手动按日 / 按时间范围重拉日K — 覆盖写回上游返回的 (symbol,date)。
+
+    与完整性修补的区别: 不做缺口/非交易判定; 上游未返回的标的保留本地原行。
+    区间一次性取数 (history 分批), 写回按日分区走 replace_daily_rows
+    (自带备份与写锁), 之后只重算实际被改写的股票指标并刷新依赖。
+    """
+    import uuid
+
+    import polars as pl
+
+    from app.indicators.pipeline import recompute_daily_symbols
+    from app.repository import daily_dirname
+    from app.services import daily_health, data_integrity, kline_sync
+
+    today = cn_today()
+    end_date = min(end_date, today)
+    if start_date > end_date:
+        return {"error": "起始日期不能晚于结束日期"}
+    wanted = [a for a in (assets or ["stock"]) if a in {"stock", "etf", "index"}]
+    if not wanted:
+        return {"error": "没有可重拉的日K资产类型"}
+
+    root = Path(repo.store.data_dir)
+    backup_root = root / "reload_backups" / uuid.uuid4().hex
+
+    def emit(stage: str, pct: int, message: str, *, stage_pct: int = 0, skip_log: bool = False) -> None:
+        if on_progress:
+            on_progress(stage, pct, message, stage_pct=stage_pct, skip_log=skip_log)
+
+    since = datetime.combine(start_date, datetime.min.time(), tzinfo=CN_TZ)
+    through = datetime.combine(end_date, datetime.max.time(), tzinfo=CN_TZ)
+    count = len(wanted)
+    pending: list[tuple[str, date, list[str], set[date]]] = []
+    summary: dict[str, dict] = {}
+
+    for ai, asset in enumerate(wanted):
+        label = daily_health.ASSET_LABELS[asset]
+        lo, hi = ai * 60 // count, (ai + 1) * 60 // count
+        symbols = _reload_universe(repo, asset, start_date, end_date)
+        emit("sync_daily", lo, f"获取 {label}日K {start_date} ~ {end_date}（{len(symbols)} 只标的）")
+
+        # slice 内取数占前 40%, 写回占后 60%, 保证进度单调
+        def chunk(cur: int, total: int, _lo: int = lo, _mid: int = lo + (hi - lo) * 2 // 5) -> None:
+            pct = _lo + (_mid - _lo) * cur // max(total, 1)
+            emit("sync_daily", pct, f"{label}日K批次 {cur}/{total}",
+                 stage_pct=int(100 * cur / total) if total else 0, skip_log=cur < total)
+
+        frames = []
+        for frame in kline_sync.iter_daily_frames(
+            symbols, capset, asset_type=asset,
+            start_time=since, end_time=through, on_chunk_done=chunk, history=True,
+        ):
+            frame = kline_sync._normalize_daily(frame)
+            if frame.is_empty() or "symbol" not in frame.columns or "date" not in frame.columns:
+                continue
+            frame = frame.filter(
+                pl.col("symbol").is_not_null() & pl.col("date").is_not_null()
+                & pl.col("symbol").is_in(symbols)
+                & pl.col("date").is_between(start_date, end_date)
+            )
+            if not frame.is_empty():
+                frames.append(frame)
+        if not frames:
+            summary[asset] = {"days": 0, "rows": 0, "symbols": 0}
+            continue
+
+        frame = (
+            pl.concat(frames, how="diagonal_relaxed")
+            .unique(subset=["symbol", "date"], keep="last")
+            .sort("date")
+        )
+        day_frames = frame.partition_by("date")
+        day_frames.sort(key=lambda f: f["date"][0])
+        # 先整体验证, 任一交易日异常则该资产不写入
+        for day_frame in day_frames:
+            day = day_frame["date"][0]
+            if not data_integrity.invalid_daily_rows(day_frame, day).is_empty():
+                raise ValueError(f"{day} {label}日K未通过校验, 未写入正式数据")
+
+        table = daily_dirname(asset)
+        written_days: list[date] = []
+        written_symbols: set[str] = set()
+        rows = 0
+        for i, day_frame in enumerate(day_frames):
+            day = day_frame["date"][0]
+            day_symbols = sorted(day_frame["symbol"].drop_nulls().unique().to_list())
+            repo.replace_daily_rows(
+                asset, day, day_frame,
+                symbols=day_symbols,
+                backup_dir=backup_root / table / f"date={day}",
+            )
+            written_days.append(day)
+            rows += day_frame.height
+            written_symbols.update(day_symbols)
+            daily_health.record_scan(root, [], assets=[asset], start=day, end=day)
+            wlo = lo + (hi - lo) * 2 // 5
+            emit("sync_daily", wlo + (hi - wlo) * (i + 1) // max(len(day_frames), 1),
+                 f"写入 {day} {label}日K", skip_log=True)
+        if not repo.refresh_view(table, parquet_glob(root / table)):
+            raise RuntimeError(f"{label}日K视图刷新失败, 请检查数据目录")
+        summary[asset] = {"days": len(written_days), "rows": rows, "symbols": len(written_symbols)}
+        pending.append((asset, min(written_days), sorted(written_symbols), set(written_days)))
+
+    health_entries: list[dict] = []
+    for j, (asset, start, asset_symbols, days) in enumerate(pending):
+        label = daily_health.ASSET_LABELS[asset]
+        rlo = 60 + 35 * j // max(len(pending), 1)
+        rhi = 60 + 35 * (j + 1) // max(len(pending), 1)
+        emit("compute_enriched", rlo, f"重算{label} {start} 起的受影响指标")
+
+        def batch(cur: int, total: int, _lo: int = rlo, _hi: int = rhi) -> None:
+            pct = _lo + (_hi - _lo) * cur // max(total, 1)
+            emit("compute_enriched", pct, f"受影响股票指标 {cur}/{total}",
+                 stage_pct=int(100 * cur / total) if total else 0, skip_log=cur < total)
+
+        recompute_daily_symbols(repo, asset, start=start, symbols=asset_symbols,
+                                on_batch_done=batch)
+        daily_health.mark_enriched_ready(root, asset, start=start, symbols=asset_symbols, days=days)
+        health_entries.append({"asset_type": asset, "day": start.isoformat()})
+
+    if pending:
+        _refresh_repair_dependents(repo, health_entries, {a for a, *_ in pending}, emit)
+        for asset, start, _symbols, days in pending:
+            daily_health.complete(root, asset, start=start, symbols=None, days=days)
+    return {"start_date": start_date.isoformat(), "end_date": end_date.isoformat(), "assets": summary}
+
+
 def run_repair_daily(
     repo: KlineRepository,
     capset: CapabilitySet,

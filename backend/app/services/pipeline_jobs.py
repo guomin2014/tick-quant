@@ -238,6 +238,7 @@ class JobStore:
         timeout_s: int | None = None,
         *,
         long_running: bool = False,
+        kind: str | None = None,
     ) -> tuple[str, bool]:
         """单飞创建任务。返回 (job_id, is_new)。
 
@@ -271,6 +272,7 @@ class JobStore:
             created_at = datetime.utcnow().isoformat(timespec="seconds") + "Z"
             job = {
                 "id": job_id,
+                "kind": kind,
                 "status": "pending",
                 "stage": "init",
                 "progress": 0,
@@ -518,6 +520,7 @@ class JobStore:
 def _summary(j: dict[str, Any]) -> dict[str, Any]:
     return {
         "id": j["id"],
+        "kind": j.get("kind"),
         "status": j["status"],
         "stage": j["stage"],
         "progress": j["progress"],

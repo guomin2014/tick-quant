@@ -4309,6 +4309,11 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ start_date: startDate }),
     }),
+  reloadDaily: (startDate: string, endDate: string) =>
+    request<{ status: string; job_id: string }>('/api/kline/reload_daily', {
+      method: 'POST',
+      body: JSON.stringify({ start_date: startDate, end_date: endDate }),
+    }),
   rebuildEnriched: () =>
     request<{ status: string; job_id: string }>('/api/kline/rebuild_enriched', {
       method: 'POST',
@@ -6140,6 +6145,8 @@ export const api = {
 // ===== Pipeline =====
 export interface PipelineJob {
   id: string
+  /** 任务类型键 (盘后管道/分钟K同步等), 历史任务可能缺省 */
+  kind?: string | null
   status: 'pending' | 'running' | 'succeeded' | 'failed'
   stage: string
   progress: number          // 0-100 整体进度
