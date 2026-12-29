@@ -400,6 +400,8 @@ export function Data() {
     extend_history: ['stock_daily'],
     sync_adj: ['stock_adj'],
     compute_enriched: ['stock_enriched'],
+    compute_index_enriched: ['index_daily'],
+    compute_etf_enriched: ['etf_daily'],
     rebuild_enriched: ['stock_enriched'],
     sync_index: ['index_daily'],
     sync_etf: ['etf_daily'],

@@ -18,6 +18,8 @@ export const STAGE_LABELS: Record<string, string> = {
   etf_actions: '同步 ETF 分红与折算',
   sync_adj: '同步除权因子',
   compute_enriched: '计算技术指标',
+  compute_index_enriched: '计算指数指标',
+  compute_etf_enriched: '计算 ETF 指标',
   sync_minute: '同步分钟 K',
   extend_history: '扩展日K历史',
   extend_minute: '扩展分钟K历史',

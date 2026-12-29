@@ -50,6 +50,13 @@ def plan_daily_repair(issues) -> list[DailyRepairTarget]:
             for (asset, day), slot in sorted(grouped.items())]
 
 
+# 阶段名按资产区分: 前端 STAGE_CARDS 据此把进度高亮到对应资产的卡片,
+# 否则指数/ETF 修补会把「进行中」错标到个股日K卡上。
+_FETCH_STAGE_BY_ASSET = {"stock": "sync_daily", "index": "sync_index", "etf": "sync_etf"}
+_METRIC_STAGE_BY_ASSET = {"stock": "compute_enriched", "index": "compute_index_enriched",
+                          "etf": "compute_etf_enriched"}
+
+
 def repair_integrity_issues(repo, capset, issues, *, backup_dir: Path, on_progress=None) -> dict:
     """精准修补编排: 所有源数据先暂存校验, 再写原始日K, 最后重算并发布依赖。
 
@@ -81,11 +88,13 @@ def repair_integrity_issues(repo, capset, issues, *, backup_dir: Path, on_progre
                 symbols, required = repo.daily_repair_universe(target.asset_type, target.day)
             else:
                 symbols, required = list(target.symbols), set(target.symbols)
-            emit("sync_daily", int(45 * i / max(len(targets), 1)),
+            fstage = _FETCH_STAGE_BY_ASSET.get(target.asset_type, "sync_daily")
+            emit(fstage, int(45 * i / max(len(targets), 1)),
                  f"获取 {target.day} {label}日K ({len(symbols)} 只)")
 
-            def progress(cur, total, *args, target_day=target.day, target_index=i):
-                emit("sync_daily", int(45 * target_index / max(len(targets), 1)),
+            def progress(cur, total, *args, target_day=target.day, target_index=i,
+                        _stage=fstage):
+                emit(_stage, int(45 * target_index / max(len(targets), 1)),
                      f"获取 {target_day} 日K批次 {cur}/{total}", stage_pct=int(100 * cur / total) if total else 0)
 
             frames = []
@@ -133,7 +142,8 @@ def repair_integrity_issues(repo, capset, issues, *, backup_dir: Path, on_progre
         for i, target in enumerate(targets):
             if target in skip_write:
                 continue
-            emit("sync_daily", 45 + int(10 * i / max(len(targets), 1)), f"写入已校验的 {target.day} 修补日K")
+            wstage = _FETCH_STAGE_BY_ASSET.get(target.asset_type, "sync_daily")
+            emit(wstage, 45 + int(10 * i / max(len(targets), 1)), f"写入已校验的 {target.day} 修补日K")
             table = daily_dirname(target.asset_type)
             frame = pl.read_parquet(staging / table / f"date={target.day}/part.parquet", glob=False)
             symbols = list(target.symbols) if target.symbols is not None else None
@@ -145,7 +155,7 @@ def repair_integrity_issues(repo, capset, issues, *, backup_dir: Path, on_progre
                                     backup_dir=backup_dir / table / f"date={target.day}",
                                     remove_symbols=removals[target])
             if removals[target]:
-                emit("sync_daily", 55, f"已备份并清理 {target.day} 的非交易遗留记录 ({len(removals[target])} 只)")
+                emit(wstage, 55, f"已备份并清理 {target.day} 的非交易遗留记录 ({len(removals[target])} 只)")
             remaining = data_integrity.inspect_daily_partition(root, table, target.day)
             if remaining is not None:
                 raise ValueError(f"{target.day} 日K仍未通过校验, 未进入指标计算")
@@ -173,10 +183,11 @@ def repair_integrity_issues(repo, capset, issues, *, backup_dir: Path, on_progre
             grouped.setdefault((asset, start), []).append(symbol)
         for (asset, start), symbols in sorted(grouped.items()):
             selected = None if None in symbols else sorted(symbols)
-            emit("compute_enriched", 60, f"重算{daily_health.ASSET_LABELS[asset]} {start} 起的受影响指标")
+            mstage = _METRIC_STAGE_BY_ASSET.get(asset, "compute_enriched")
+            emit(mstage, 60, f"重算{daily_health.ASSET_LABELS[asset]} {start} 起的受影响指标")
             recompute_daily_symbols(repo, asset, start=start, symbols=selected,
-                                    on_batch_done=lambda cur, total: emit("compute_enriched", 60 + int(30 * cur / total),
-                                        f"受影响股票指标 {cur}/{total}", stage_pct=int(100 * cur / total)))
+                                    on_batch_done=lambda cur, total, _s=mstage: emit(_s, 60 + int(30 * cur / total),
+                                        f"受影响{daily_health.ASSET_LABELS[asset]}指标 {cur}/{total}", stage_pct=int(100 * cur / total)))
             daily_health.mark_enriched_ready(root, asset, start=start, symbols=selected,
                                              days=handled_days[asset])
 
@@ -303,17 +314,18 @@ def run_daily_reload(
     count = len(wanted)
     pending: list[tuple[str, date, list[str], set[date]]] = []
     summary: dict[str, dict] = {}
-
     for ai, asset in enumerate(wanted):
         label = daily_health.ASSET_LABELS[asset]
         lo, hi = ai * 60 // count, (ai + 1) * 60 // count
+        fstage = _FETCH_STAGE_BY_ASSET.get(asset, "sync_daily")
         symbols = _reload_universe(repo, asset, start_date, end_date)
-        emit("sync_daily", lo, f"获取 {label}日K {start_date} ~ {end_date}（{len(symbols)} 只标的）")
+        emit(fstage, lo, f"获取 {label}日K {start_date} ~ {end_date}（{len(symbols)} 只标的）")
 
         # slice 内取数占前 40%, 写回占后 60%, 保证进度单调
-        def chunk(cur: int, total: int, _lo: int = lo, _mid: int = lo + (hi - lo) * 2 // 5) -> None:
+        def chunk(cur: int, total: int, _lo: int = lo, _mid: int = lo + (hi - lo) * 2 // 5,
+                  _stage: str = fstage) -> None:
             pct = _lo + (_mid - _lo) * cur // max(total, 1)
-            emit("sync_daily", pct, f"{label}日K批次 {cur}/{total}",
+            emit(_stage, pct, f"{label}日K批次 {cur}/{total}",
                  stage_pct=int(100 * cur / total) if total else 0, skip_log=cur < total)
 
         frames = []
@@ -365,7 +377,7 @@ def run_daily_reload(
             written_symbols.update(day_symbols)
             daily_health.record_scan(root, [], assets=[asset], start=day, end=day)
             wlo = lo + (hi - lo) * 2 // 5
-            emit("sync_daily", wlo + (hi - wlo) * (i + 1) // max(len(day_frames), 1),
+            emit(fstage, wlo + (hi - wlo) * (i + 1) // max(len(day_frames), 1),
                  f"写入 {day} {label}日K", skip_log=True)
         if not repo.refresh_view(table, parquet_glob(root / table)):
             raise RuntimeError(f"{label}日K视图刷新失败, 请检查数据目录")
@@ -377,11 +389,13 @@ def run_daily_reload(
         label = daily_health.ASSET_LABELS[asset]
         rlo = 60 + 35 * j // max(len(pending), 1)
         rhi = 60 + 35 * (j + 1) // max(len(pending), 1)
-        emit("compute_enriched", rlo, f"重算{label} {start} 起的受影响指标")
+        mstage = _METRIC_STAGE_BY_ASSET.get(asset, "compute_enriched")
+        emit(mstage, rlo, f"重算{label} {start} 起的受影响指标")
 
-        def batch(cur: int, total: int, _lo: int = rlo, _hi: int = rhi) -> None:
+        def batch(cur: int, total: int, _lo: int = rlo, _hi: int = rhi,
+                  _stage: str = mstage) -> None:
             pct = _lo + (_hi - _lo) * cur // max(total, 1)
-            emit("compute_enriched", pct, f"受影响股票指标 {cur}/{total}",
+            emit(_stage, pct, f"受影响{label}指标 {cur}/{total}",
                  stage_pct=int(100 * cur / total) if total else 0, skip_log=cur < total)
 
         recompute_daily_symbols(repo, asset, start=start, symbols=asset_symbols,
