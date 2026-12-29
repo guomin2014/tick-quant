@@ -16,7 +16,7 @@ import json
 import math
 import os
 import re
-from datetime import date
+from datetime import date, datetime
 from typing import Any
 
 import polars as pl
@@ -185,6 +185,61 @@ def _prev_day_board_amounts(svc: ScreenerService, as_of: date) -> dict[str, floa
                 pl.col("symbol").cast(pl.Utf8),
                 pl.col("amount").cast(pl.Float64, strict=False),
             )
+            .collect()
+        )
+    except Exception:  # noqa: BLE001
+        return {}
+    out: dict[str, float] = {}
+    for sym, amt in df.iter_rows():
+        if amt is None:
+            continue
+        b = _board(sym or "")
+        out[b] = out.get(b, 0.0) + amt
+    return out
+
+
+def _intraday_amount_cutoff(as_of: date) -> str | None:
+    """当日盘中请求返回 "HH:MM" 成交额对比截止时刻; 其余情况返回 None。
+
+    看板指数卡 amount 为当日累计成交额; 若 as_of 是今天且当前处于
+    交易时段 (09:30~15:00), 对比基准应为昨日开盘至同时刻的成交额,
+    否则上午时段会与昨日全天比较得到严重失真的负增减。
+    """
+    now = datetime.now()
+    if as_of != now.date():
+        return None
+    hhmm = now.strftime("%H:%M")
+    if not ("09:30" <= hhmm <= "15:00"):
+        return None
+    return hhmm
+
+
+def _prev_day_board_amounts_until(svc: ScreenerService, as_of: date, hhmm: str) -> dict[str, float]:
+    """前一交易日开盘至 hhmm 时刻的分板块成交额合计 (分钟K聚合, 盘中对比口径)。
+
+    返回 {板块名: 成交额}; 分钟分区缺失或读取失败时返回空 dict,
+    调用方回退到全天口径 (_prev_day_board_amounts)。
+    """
+    days = svc._prior_partition_dates(as_of, 1)
+    if not days:
+        return {}
+    target = (
+        svc.repo.store.data_dir / "kline_minute"
+        / f"date={days[0].isoformat()}" / "part.parquet"
+    )
+    if not target.exists():
+        return {}
+    try:
+        df = (
+            pl.scan_parquet(target, glob=False)
+            .select(
+                pl.col("symbol").cast(pl.Utf8),
+                pl.col("amount").cast(pl.Float64, strict=False),
+                pl.col("datetime"),
+            )
+            .filter(pl.col("datetime").dt.strftime("%H:%M") <= hhmm)
+            .group_by("symbol")
+            .agg(pl.col("amount").sum())
             .collect()
         )
     except Exception:  # noqa: BLE001
@@ -610,10 +665,17 @@ def build_market_overview(
         b["up_pct"] = b["up"] / count * 100
 
     # 指数卡补充: 涨跌家数/成交额按板块组聚合, 成交额增减对比前一交易日
+    prev_board_amounts = _prev_day_board_amounts(svc, as_of) if rows else {}
+    # 当日盘中: 对比基准改为昨日开盘至同时刻的成交额 (分钟K), 失败回退全天口径
+    cutoff = _intraday_amount_cutoff(as_of)
+    if cutoff:
+        minute_prev = _prev_day_board_amounts_until(svc, as_of, cutoff)
+        if minute_prev:
+            prev_board_amounts = minute_prev
     _index_market_stats(
         boards,
         indices,
-        _prev_day_board_amounts(svc, as_of) if rows else {},
+        prev_board_amounts,
         has_rows=bool(rows),
     )
 
