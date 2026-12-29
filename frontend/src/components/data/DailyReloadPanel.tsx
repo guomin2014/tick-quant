@@ -18,10 +18,13 @@ function daysAgo(n: number): string {
 }
 
 // hasCap: 日K批量能力当前是否可用 (路由矩阵判定, 生效源含插件/自定义源)
-export function DailyReloadPanel({ hasCap, isRunning, onStart }: {
+// assets: 重拉的资产类型 (缺省 stock); scopeLabel: 面板文案里的资产名
+export function DailyReloadPanel({ hasCap, isRunning, onStart, assets, scopeLabel = 'A 股日K' }: {
   hasCap: boolean
   isRunning: boolean
   onStart: () => void
+  assets?: string[]
+  scopeLabel?: string
 }) {
   const qc = useQueryClient()
   const [mode, setMode] = useState<'day' | 'range'>('day')
@@ -30,7 +33,7 @@ export function DailyReloadPanel({ hasCap, isRunning, onStart }: {
   const [endDate, setEndDate] = useState(todayStr())
 
   const reload = useMutation({
-    mutationFn: ({ start, end }: { start: string; end: string }) => api.reloadDaily(start, end),
+    mutationFn: ({ start, end }: { start: string; end: string }) => api.reloadDaily(start, end, assets),
     onSuccess: () => {
       onStart()
       qc.invalidateQueries({ queryKey: QK.pipelineJobs })
@@ -48,9 +51,9 @@ export function DailyReloadPanel({ hasCap, isRunning, onStart }: {
   return (
     <div className="space-y-3">
       <div className="rounded-card bg-accent/8 border border-accent/20 p-3 space-y-1.5">
-        <div className="text-xs text-foreground">按日或按时间范围重拉 A 股日K，覆盖写回上游返回的数据。</div>
+        <div className="text-xs text-foreground">按日或按时间范围重拉{scopeLabel}，覆盖写回上游返回的数据。</div>
         <div className="text-[10px] text-muted leading-relaxed">
-          上游未返回的标的保留本地原行；写回前自动备份原分区，完成后重算受影响股票指标。范围越大耗时越长。
+          上游未返回的标的保留本地原行；写回前自动备份原分区，完成后重算受影响指标。范围越大耗时越长。
         </div>
       </div>
 

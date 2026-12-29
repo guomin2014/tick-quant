@@ -114,13 +114,32 @@ export function Indices() {
     enabled: !!selectedSymbol && !!selectedDate,
   })
 
-  const syncDaily = useMutation({
-    mutationFn: () => api.syncIndexDaily(365),
-    onSuccess: () => {
-      qc.invalidateQueries({ queryKey: QK.indexQuotes })
-      qc.invalidateQueries({ queryKey: ['index-daily'] })
+  // 指数日K同步为异步任务: 立即拿 job_id, 轮询进度, 终态后刷新指数查询
+  const [syncJobId, setSyncJobId] = useState<string | null>(null)
+  const syncJob = useQuery({
+    queryKey: QK.pipelineJob(syncJobId ?? ''),
+    queryFn: () => api.pipelineJob(syncJobId!),
+    enabled: !!syncJobId,
+    refetchInterval: (q: any) => {
+      const j = q.state.data
+      return j && (j.status === 'succeeded' || j.status === 'failed') ? false : 1_000
     },
   })
+  const syncDaily = useMutation({
+    mutationFn: () => api.syncIndexDaily(365),
+    onSuccess: ({ job_id }) => { if (job_id) setSyncJobId(job_id) },
+  })
+  const syncRunning = syncDaily.isPending
+    || syncJob.data?.status === 'running'
+    || syncJob.data?.status === 'pending'
+  const syncCoverage = syncJob.data?.result?.custom_coverage
+
+  useEffect(() => {
+    if (syncJob.data?.status === 'succeeded' || syncJob.data?.status === 'failed') {
+      qc.invalidateQueries({ queryKey: QK.indexQuotes })
+      qc.invalidateQueries({ queryKey: ['index-daily'] })
+    }
+  }, [syncJob.data?.status, qc])
 
   const quoteBySymbol = useMemo(() => {
     const m = new Map<string, any>()
@@ -216,19 +235,20 @@ export function Indices() {
           <button
             type="button"
             onClick={() => syncDaily.mutate()}
-            disabled={syncDaily.isPending}
-            aria-busy={syncDaily.isPending}
+            disabled={syncRunning}
+            aria-busy={syncRunning}
             className="inline-flex min-h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-btn bg-accent px-2.5 text-xs font-medium text-white transition-colors hover:bg-accent/90 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:cursor-not-allowed disabled:opacity-50 [@media(pointer:coarse)]:min-h-9"
           >
-            {syncDaily.isPending ? <Loader2 aria-hidden="true" className="size-3.5 animate-spin" /> : <RefreshCw aria-hidden="true" className="size-3.5" />}
+            {syncRunning ? <Loader2 aria-hidden="true" className="size-3.5 animate-spin" /> : <RefreshCw aria-hidden="true" className="size-3.5" />}
             同步指数日K
           </button>
           {syncDaily.isError && <span role="alert" className="text-xs text-danger">{syncDaily.error.message}</span>}
-          {!!syncDaily.data?.custom_coverage?.missing_symbol_days && <span role="status" className="text-xs text-warning">
-            指数日 K 还有 {syncDaily.data.custom_coverage.missing_symbol_days} 条待核实，最早 {syncDaily.data.custom_coverage.earliest_gap}
+          {syncJob.data?.status === 'failed' && <span role="alert" className="text-xs text-danger">{syncJob.data.error}</span>}
+          {!!syncCoverage?.missing_symbol_days && <span role="status" className="text-xs text-warning">
+            指数日 K 还有 {syncCoverage.missing_symbol_days} 条待核实，最早 {syncCoverage.earliest_gap}
           </span>}
-          {!!syncDaily.data?.custom_coverage?.missing && <span role="status" className="text-xs text-warning">
-            自定义源返回 {syncDaily.data.custom_coverage.received}/{syncDaily.data.custom_coverage.requested} 只
+          {!!syncCoverage?.missing && <span role="status" className="text-xs text-warning">
+            自定义源返回 {syncCoverage.received}/{syncCoverage.requested} 只
           </span>}
         </div>}
       />

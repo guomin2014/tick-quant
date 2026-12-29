@@ -19,9 +19,15 @@ const fixtures = vi.hoisted(() => ({
 vi.mock('@/lib/api', () => ({
   api: {
     indexQuotes: async () => ({ rows: [] }),
-    syncIndexDaily: async () => ({
-      status: 'partial', rows_written: 3004, index_count: 599,
-      custom_coverage: { received: 599, requested: 599, missing: 0, missing_symbol_days: 590, earliest_gap: '2026-12-18' },
+    syncIndexDaily: async () => ({ job_id: 'job-1', reused: false }),
+    pipelineJob: async () => ({
+      id: 'job-1', kind: 'index_daily_sync', status: 'succeeded',
+      stage: 'done', progress: 100, stage_pct: 100,
+      log: [], started_at: null, finished_at: null, duration_s: 1, error: null,
+      result: {
+        status: 'partial', rows_written: 3004, index_count: 599,
+        custom_coverage: { received: 599, requested: 599, missing: 0, missing_symbol_days: 590, earliest_gap: '2026-12-18' },
+      },
     }),
     indexDaily: async (symbol: string) => ({
       symbol,

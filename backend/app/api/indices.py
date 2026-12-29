@@ -212,24 +212,44 @@ def sync_index_instruments(request: Request):
 
 
 @router.post("/sync_daily")
-def sync_index_daily(
+async def sync_index_daily(
     request: Request,
     days: int = Query(365, ge=30, le=5000),
 ):
-    """同步指数日K到独立 parquet。"""
+    """异步触发指数日K同步,立即返回 job_id; 轮询 /api/pipeline/jobs/{id} 拿进度。"""
     repo = request.app.state.repo
     capset = request.app.state.capabilities
     if not kline_sync.daily_batch_available(capset):
         raise HTTPException(status_code=403, detail="请配置可用的批量日K数据源")
+
+    from app.api.pipeline import _submit_job
+
     end = cn_now()
     start = end - timedelta(days=days)
-    count = index_sync.sync_index_instruments(repo, pull_etf=False)
-    try:
-        coverage = {}
-        rows = index_sync.sync_and_persist_index_daily(
-            repo, capset, start_date=start, end_date=end, coverage=coverage,
-        )
-    except kline_sync.ProviderRequestError as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from exc
-    status = "partial" if coverage.get("status") == "partial" else "ok" if rows else "empty"
-    return {"status": status, "index_count": count, "rows_written": rows, "custom_coverage": coverage or None}
+
+    def make_run(progress):
+        def run() -> dict:
+            progress("sync_index", 0, "同步指数维表")
+            count = index_sync.sync_index_instruments(repo, pull_etf=False)
+            coverage: dict = {}
+
+            def chunk(cur: int, total: int) -> None:
+                pct = int(100 * cur / total) if total else 0
+                progress("sync_index", pct, f"指数日K批次 {cur}/{total}",
+                         stage_pct=pct, skip_log=cur < total)
+
+            rows = index_sync.sync_and_persist_index_daily(
+                repo, capset, start_date=start, end_date=end,
+                coverage=coverage, on_chunk_done=chunk,
+            )
+            status = "partial" if coverage.get("status") == "partial" else "ok" if rows else "empty"
+            return {
+                "status": status, "index_count": count, "rows_written": rows,
+                "custom_coverage": coverage or None,
+            }
+        return run
+
+    return await _submit_job(
+        repo, getattr(request.app.state, "quote_service", None), make_run,
+        kind="index_daily_sync",
+    )

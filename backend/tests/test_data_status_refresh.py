@@ -43,7 +43,10 @@ def test_cold_status_returns_before_slow_aggregate_finishes(tmp_path, monkeypatc
         }[part]
 
     for name in data_api._TABLE_TTLS:
-        monkeypatch.setattr(data_api, f"_safe_aggregate_{name}", lambda _repo: None)
+        monkeypatch.setattr(data_api, f"_safe_aggregate_{name}", lambda _repo: None, raising=False)
+    # 三个涨跌停池共用 _safe_aggregate_limit_pool(repo, kind) 分发, 按名前缀对不上
+    monkeypatch.setattr(data_api, "_safe_aggregate_limit_pool",
+                        lambda _repo, _kind=None: None, raising=False)
     target = {"daily": "_safe_aggregate_daily", "storage": "_compute_storage", "last_runs": "_load_last_runs"}
     monkeypatch.setattr(data_api, target[part], slow_aggregate)
     app = FastAPI()

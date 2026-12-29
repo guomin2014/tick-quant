@@ -4227,7 +4227,7 @@ export const api = {
   syncIndexInstruments: () =>
     request<{ status: string; count: number }>('/api/index/sync_instruments', { method: 'POST' }),
   syncIndexDaily: (days = 365) =>
-    request<{ status: string; index_count: number; rows_written: number; custom_coverage?: DailySourceCoverage | null }>(
+    request<{ job_id: string; reused: boolean }>(
       `/api/index/sync_daily?days=${days}`,
       { method: 'POST' },
     ),
@@ -4309,10 +4309,10 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ start_date: startDate }),
     }),
-  reloadDaily: (startDate: string, endDate: string) =>
+  reloadDaily: (startDate: string, endDate: string, assets?: string[]) =>
     request<{ status: string; job_id: string }>('/api/kline/reload_daily', {
       method: 'POST',
-      body: JSON.stringify({ start_date: startDate, end_date: endDate }),
+      body: JSON.stringify({ start_date: startDate, end_date: endDate, ...(assets ? { assets } : {}) }),
     }),
   rebuildEnriched: () =>
     request<{ status: string; job_id: string }>('/api/kline/rebuild_enriched', {
@@ -6167,6 +6167,10 @@ export interface PipelineJob {
     index_count?: number
     index_daily_rows?: number
     index_custom_coverage?: DailySourceCoverage | null
+    /** 指数日K同步 (index_daily_sync): 覆盖度与写入统计 */
+    custom_coverage?: DailySourceCoverage | null
+    rows_written?: number
+    status?: string
     etf_custom_coverage?: DailySourceCoverage | null
     asset_type?: 'stock' | 'etf'
     earliest_before?: string | null
@@ -6238,7 +6242,7 @@ interface TableStats {
   trading_days: number
 }
 
-interface DailySourceCoverage {
+export interface DailySourceCoverage {
   missing_symbol_days?: number
   earliest_gap?: string
   status: 'empty' | 'partial' | 'full'
