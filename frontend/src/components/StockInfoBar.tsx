@@ -241,7 +241,7 @@ export function StockInfoBar({
       ? '按最新单期 EPS 估算（现价 / 最新报告期基本每股收益），非严格 TTM' : undefined
     return (
       <span key={f.id} title={title} className="inline-flex items-center gap-1">
-        <span>{f.label}</span>{' '}
+        <span className="whitespace-nowrap">{f.label}</span>{' '}
         <span className="text-secondary tabular-nums">{content}</span>
       </span>
     )
