@@ -155,13 +155,24 @@ def _get_pool(
     try:
         items = _fetch(explicit)
         meta = {"state": "ok", "requested_date": explicit, "trade_date": explicit}
-        if trade_date is not None and trade_date < today:
+        if trade_date is not None:
+            # 历史日与当日都落盘: 历史日供后续免拉取, 当日缓存供远程失败兜底
+            # (当日读路径仍远程优先, 保证盘中池数据实时性)
             with contextlib.suppress(OSError):
                 _store_json(_pool_cache_path(data_dir, kind, trade_date), {**meta, "items": items})
         return items, meta
     except FuyaoError as e:
-        # 显式日期失败 (当日未发布 / 边界日) → 回退上一交易日一次
+        # 显式日期失败 (当日未发布 / 边界日): 当日先尝试当天缓存, 再回退上一交易日一次
         if trade_date is not None:
+            if trade_date >= today:
+                today_cached = _load_pool_cache(data_dir, kind, trade_date)
+                if today_cached is not None and today_cached.get("items"):
+                    return today_cached["items"], {
+                        "state": "ok",
+                        "cached": True,
+                        "requested_date": explicit,
+                        "trade_date": today_cached.get("trade_date") or explicit,
+                    }
             prev = _prev_trading_day(data_dir, trade_date)
             if prev is not None:
                 prev_cached = _load_pool_cache(data_dir, kind, prev)
