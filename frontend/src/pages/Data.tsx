@@ -21,7 +21,7 @@ import {
 } from 'lucide-react'
 import { Link, useLocation } from 'react-router-dom'
 import { EndpointTestDialog } from '@/components/EndpointTestDialog'
-import { api, type ExtDataConfig } from '@/lib/api'
+import { api, type DailySourceCoverage, type ExtDataConfig } from '@/lib/api'
 import {
   useCapabilities,
   useCapabilityMatrix,
@@ -73,6 +73,8 @@ import { ExtConfigImportDialog } from '@/components/ext-data/ExtConfigTransfer'
 export function Data() {
   const qc = useQueryClient()
   const [activeJobId, setActiveJobId] = useState<string | null>(null)
+  // 指数日K同步的覆盖度告警: 异步后随 job.result 返回, 终态后保留展示
+  const [indexSyncCoverage, setIndexSyncCoverage] = useState<DailySourceCoverage | null>(null)
   const startTime = useRef<number | null>(null)
   const topRef = useRef<HTMLDivElement>(null)
 
@@ -195,11 +197,10 @@ export function Data() {
 
   const syncIndexDaily = useMutation({
     mutationFn: () => api.syncIndexDaily(indexSyncDays),
-    onSuccess: () => {
-      qc.invalidateQueries({ queryKey: QK.dataStatus })
-      qc.invalidateQueries({ queryKey: QK.indexQuotes })
-      qc.invalidateQueries({ queryKey: ['index-daily'] })
-    },
+    // 异步任务: 立即返回 job_id, 交给顶部 ActiveJobCard 跟踪;
+    // 完成后的查询失效由下方 job.data 终态 effect 统一处理
+    onSuccess: ({ job_id }) => { if (job_id) setActiveJobId(job_id) },
+    onMutate: () => { setIndexSyncCoverage(null) },
   })
 
   const prefs = usePreferences()
@@ -311,6 +312,13 @@ export function Data() {
   const extById = new Map((extConfigs.data?.items ?? []).map(e => [e.id, e]))
   // 引用 cardVisibleTick 触发重渲染(避免 lint 警告)
   void cardVisibleTick
+
+  // 指数日K同步任务成功后, 从 job.result 取覆盖度告警 (异步化后不再走 mutation data)
+  useEffect(() => {
+    if (job.data?.status === 'succeeded' && job.data.kind === 'index_daily_sync') {
+      setIndexSyncCoverage(job.data.result?.custom_coverage ?? null)
+    }
+  }, [job.data?.status])
 
   useEffect(() => {
     if (job.data && (job.data.status === 'succeeded' || job.data.status === 'failed')) {
@@ -1435,12 +1443,21 @@ export function Data() {
                 )}
               </div>
               {syncIndexDaily.isError && <p role="alert" className="text-xs text-danger">{syncIndexDaily.error.message}</p>}
-              {!!syncIndexDaily.data?.custom_coverage?.missing_symbol_days && <p role="status" className="text-xs text-warning">
-                指数日 K 还有 {syncIndexDaily.data.custom_coverage.missing_symbol_days} 条待核实，最早 {syncIndexDaily.data.custom_coverage.earliest_gap}
+              {!!indexSyncCoverage?.missing_symbol_days && <p role="status" className="text-xs text-warning">
+                指数日 K 还有 {indexSyncCoverage.missing_symbol_days} 条待核实，最早 {indexSyncCoverage.earliest_gap}
               </p>}
-              {!!syncIndexDaily.data?.custom_coverage?.missing && <p role="status" className="text-xs text-warning">
-                自定义源返回 {syncIndexDaily.data.custom_coverage.received}/{syncIndexDaily.data.custom_coverage.requested} 只指数。请核对历史范围和资产参数。
+              {!!indexSyncCoverage?.missing && <p role="status" className="text-xs text-warning">
+                自定义源返回 {indexSyncCoverage.received}/{indexSyncCoverage.requested} 只指数。请核对历史范围和资产参数。
               </p>}
+              <div className="border-t border-border pt-4">
+                <DailyReloadPanel
+                  hasCap={hasDailyBatchCap}
+                  isRunning={!!activeJobId}
+                  assets={['index']}
+                  scopeLabel="指数日K"
+                  onStart={() => setOpenSettings(null)}
+                />
+              </div>
             </div>
           </SettingsModal>
         )}

@@ -338,10 +338,15 @@ def iter_daily_frames(
             if not frame.is_empty():
                 found = True
                 yield frame
-        # 指定历史范围可能完全早于上市，不应因空区间而换源。
-        if found or history or asset_type == "stock":
+        # 个股空区间可能是早于上市, 不因空结果换源; 指数/ETF 全空视为源不支持
+        # 该资产, 回退 TickFlow (与 index_sync._sync_custom_daily 的契约一致)。
+        if found or asset_type == "stock":
             return
-        logger.warning("日K源 %s 未返回 %s 数据, 修补回退 TickFlow", provider_name, asset_type)
+        dataset = getattr(getattr(provider, "config", None), "datasets", {}).get("daily")
+        if getattr(dataset, "asset_type_param", None):
+            raise ProviderRequestError(
+                f"自定义{asset_type}日K未返回数据, 请核对资产参数和日期范围")
+        logger.warning("日K源 %s 未返回 %s 数据, 回退 TickFlow", provider_name, asset_type)
     if not capset.has(Cap.KLINE_DAILY_BATCH):
         raise DailySourceUnavailableError("当前日K数据源不可用, 请检查数据源配置")
     limit = resolve_limit(capset, Cap.KLINE_DAILY_BATCH, default_batch=100)

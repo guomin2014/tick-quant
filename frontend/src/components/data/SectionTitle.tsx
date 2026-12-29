@@ -19,6 +19,7 @@ const JOB_KIND_LABELS: Record<string, string> = {
   etf_extend: 'ETF 历史扩展',
   repair_daily: '日K修补',
   daily_reload: '日K重拉',
+  index_daily_sync: '指数日K同步',
   rebuild_enriched: 'enriched 重建',
   etf_sync: 'ETF 同步',
   integrity_scan: '数据自检',

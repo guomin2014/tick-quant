@@ -109,6 +109,43 @@ class FuyaoClient(FuyaoHistoryClient):
             rows = []
         return rows, server_ts
 
+    # ---- 指数历史日K ----
+    def index_historical_batch(
+        self, thscodes: list[str], start_ms: int, end_ms: int
+    ) -> dict[str, list[dict]]:
+        """指数原始日K批量 (interval=1d 固定), 每次最多10只。返回 {thscode: [bars]}。
+
+        指数无复权概念, 不传 adjust; 响应分组中缺失的代码视为未覆盖,
+        由调用方跳过 (不伪造数据)。字段与股票 historical-batch 同构。
+        """
+        if not thscodes:
+            return {}
+        if len(thscodes) > HISTORICAL_BATCH_LIMIT:
+            raise FuyaoError("批量指数历史日K每次最多10个代码")
+        data = self._get(
+            "/api/a-share-index/prices/historical-batch",
+            {
+                "thscodes": ",".join(thscodes),
+                "interval": "1d",
+                "start": int(start_ms),
+                "end": int(end_ms),
+            },
+        )
+        if not isinstance(data, dict) or data.get("interval") != "1d":
+            raise FuyaoError("批量指数历史日K响应未确认日线口径")
+        groups = data.get("item")
+        if not isinstance(groups, list):
+            raise FuyaoError("批量指数历史日K缺少有效分组")
+        out: dict[str, list[dict]] = {}
+        for group in groups:
+            if not isinstance(group, dict):
+                raise FuyaoError("批量指数历史日K分组格式异常")
+            symbol, bars = group.get("thscode"), group.get("item")
+            if not isinstance(symbol, str) or not isinstance(bars, list):
+                raise FuyaoError("批量指数历史日K返回未知或无效分组")
+            out[symbol] = bars
+        return out
+
     # ---- 历史日K ----
     # ---- 财务 ----
     # 端点均单标的(thscode 不接受逗号)。取数模式二选一: limit=最近N期 或 start/end 区间,

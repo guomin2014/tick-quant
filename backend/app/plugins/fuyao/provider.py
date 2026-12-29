@@ -518,12 +518,15 @@ class FuyaoProvider:
         on_chunk_done: Callable[[int, int], None] | None = None,
     ) -> Iterator[pl.DataFrame]:
         """分批产出日K,供历史同步逐批落盘,避免全市场结果累积在内存。"""
-        if not symbols or asset_type != "stock":
+        if not symbols or asset_type not in {"stock", "index"}:
             return
         symbols = list(dict.fromkeys(symbols))
         end_dt = end_time or datetime.now()
         start_dt = start_time or (end_dt - timedelta(days=365))
         start_d, end_d = start_dt.date(), end_dt.date()
+        if asset_type == "index":
+            yield from self._iter_index_daily(symbols, start_d, end_d, on_chunk_done)
+            return
         symset = set(symbols)
         prefer_api = len(symbols) <= _HIST_SMALL_SYMBOL_LIMIT
 
@@ -635,6 +638,50 @@ class FuyaoProvider:
                         on_chunk_done(done, total)
                     if not df.is_empty():
                         yield df
+
+    def _iter_index_daily(
+        self,
+        symbols: list[str],
+        start_d: date,
+        end_d: date,
+        on_chunk_done: Callable[[int, int], None] | None,
+    ) -> Iterator[pl.DataFrame]:
+        """指数日K → 内部契约。走 /api/a-share-index 历史批量接口, 每组≤10只、≤10年分片。
+
+        扶摇未覆盖的指数代码(如 98x 板块序列)在响应分组中缺失, 直接跳过 ——
+        不做单标的补查, 也不伪造数据。
+        """
+        client = self._get_client()
+        batches = [
+            symbols[i:i + HISTORICAL_BATCH_LIMIT]
+            for i in range(0, len(symbols), HISTORICAL_BATCH_LIMIT)
+        ]
+        shards: list[tuple[int, int]] = []
+        s, e = _ms_of_date(start_d), _ms_of_date(end_d)
+        while s <= e:
+            shard_end = min(e, s + _HIST_MAX_SPAN_MS - 1)
+            shards.append((s, shard_end))
+            s = shard_end + 1
+        total = len(shards) * len(batches)
+        done = 0
+        for shard_start, shard_end in shards:
+            for batch in batches:
+                try:
+                    grouped = client.index_historical_batch(batch, shard_start, shard_end)
+                except FuyaoError as err:
+                    raise ProviderRequestError(f"扶摇指数日K获取失败: {err}") from err
+                time.sleep(_HIST_INTERVAL_S)
+                rows: list[dict] = []
+                for symbol in batch:
+                    bars = grouped.get(symbol)
+                    if bars:
+                        rows.extend(_kline_rows(symbol, bars))
+                done += 1
+                if on_chunk_done:
+                    on_chunk_done(done, total)
+                df = normalize_daily(rows, source=self.name)
+                if not df.is_empty():
+                    yield df
 
     def _daily_dump_info(self) -> tuple[Path, date, date] | None:
         """返回多年 dump 的路径和覆盖范围,不把大文件读入进程内存。"""

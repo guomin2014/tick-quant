@@ -163,6 +163,7 @@ class _BatchClient:
         self.batch_error = batch_error
         self.batch_calls = []
         self.single_calls = []
+        self.index_calls = []
 
     def historical_kline_batch(self, symbols, start_ms, end_ms):
         assert len(symbols) <= 10
@@ -171,6 +172,12 @@ class _BatchClient:
             raise fc.FuyaoError("批量端点不可用")
         return {symbol: [b for b in self.bars.get(symbol, []) if start_ms <= b["date_ms"] <= end_ms]
                 for symbol in reversed(symbols) if symbol not in self.missing}
+
+    def index_historical_batch(self, symbols, start_ms, end_ms):
+        assert len(symbols) <= 10
+        self.index_calls.append((list(symbols), start_ms, end_ms))
+        return {symbol: [b for b in self.bars.get(symbol, []) if start_ms <= b["date_ms"] <= end_ms]
+                for symbol in reversed(symbols)}
 
     def historical_kline(self, symbol, start_ms, end_ms, adjust="none"):
         self.single_calls.append((symbol, start_ms, end_ms, adjust))
@@ -271,13 +278,25 @@ def test_deep_batch_window_splits_without_overlap_or_duplicate_days(monkeypatch)
     assert df["date"].to_list() == [date(2001, 1, 1), DAY]
 
 
-@pytest.mark.parametrize("asset_type", ["index", "etf"])
-def test_non_stock_daily_routing_is_unchanged(monkeypatch, asset_type):
+def test_etf_daily_remains_unsupported(monkeypatch):
     client = _BatchClient({})
     provider = _provider(monkeypatch, client)
     provider._daily10_for_window = _no_dump
     provider._daily_dump_info = _no_dump
-    assert provider.get_daily(["000001.SH"], None, None, asset_type=asset_type).is_empty()
+    assert provider.get_daily(["000001.SH"], None, None, asset_type="etf").is_empty()
+    assert client.batch_calls == client.single_calls == client.index_calls == []
+
+
+def test_index_daily_uses_index_historical_batch(monkeypatch):
+    client = _BatchClient({"000001.SH": [_bar()]})
+    provider = _provider(monkeypatch, client)
+    provider._daily10_for_window = _no_dump
+    provider._daily_dump_info = _no_dump
+    df = provider.get_daily(["000001.SH"], datetime(2026, 11, 6), datetime(2026, 11, 6),
+                            asset_type="index")
+    assert df["close"].to_list() == [11.63]
+    assert df["symbol"].to_list() == ["000001.SH"]
+    assert len(client.index_calls) == 1
     assert client.batch_calls == client.single_calls == []
 
 
