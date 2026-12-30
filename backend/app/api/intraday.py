@@ -145,6 +145,15 @@ def index_quotes(
     if not rows:
         rows = _fallback_index_quotes_from_daily(request, symbol_list)
         return {"rows": rows, "count": len(rows), "source": "index_daily"}
+    # 实时缓存逐标的缺失时用日K兜底补齐: 如北交所 .BJ 指数被实时源跳过
+    # (fuyao 指数快照不覆盖北交所), 否则固定展示位永远显示空值。
+    from app.services.index_const import CORE_INDEX_SYMBOLS
+
+    present = {r.get("symbol") for r in rows}
+    wanted = symbol_list or list(CORE_INDEX_SYMBOLS)
+    missing = [s for s in wanted if s not in present]
+    if missing:
+        rows = rows + _fallback_index_quotes_from_daily(request, missing)
     return {"rows": rows, "count": len(rows), "source": "realtime"}
 
 
