@@ -265,6 +265,27 @@ export interface StockLevels {
   series?: LevelSeries
 }
 
+export interface PriceDistributionPoint {
+  time: string
+  low_count: number
+  /** 当日最低价首次出现在该时段的交易日占比（0~1 小数） */
+  low_ratio: number
+  high_count: number
+  /** 当日最高价首次出现在该时段的交易日占比（0~1 小数） */
+  high_ratio: number
+}
+
+export interface PriceDistributionResponse {
+  symbol: string
+  asset_type?: StockLevels['asset_type']
+  granularity: number
+  start: string
+  end: string
+  trading_days: number
+  dates: string[]
+  points: PriceDistributionPoint[]
+}
+
 export interface AiStockReport {
   id: string
   asset_type?: StockLevels['asset_type']
@@ -5475,6 +5496,11 @@ export const api = {
   // ===== 个股分析 =====
   stockAnalysisLevels: (symbol: string, days = 250) =>
     request<StockLevels>(`/api/stock-analysis/levels?symbol=${encodeURIComponent(symbol)}&days=${days}`),
+
+  stockPriceDistribution: (symbol: string, start: string, end: string, granularity: number) =>
+    request<PriceDistributionResponse>(
+      `/api/stock-analysis/price-distribution?symbol=${encodeURIComponent(symbol)}&start=${start}&end=${end}&granularity=${granularity}`,
+    ),
 
   stockAnalysisReportsList: () =>
     request<{ reports: AiStockReport[] }>('/api/stock-analysis/reports'),

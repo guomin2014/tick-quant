@@ -13,6 +13,8 @@ from __future__ import annotations
 
 import logging
 import math
+from datetime import date
+from typing import Annotated
 
 import polars as pl
 from fastapi import APIRouter, HTTPException, Query, Request
@@ -23,6 +25,10 @@ from app.indicators.levels import compute_levels, summarize_levels
 from app.market_time import cn_today
 from app.services import stock_reports
 from app.services.ndjson_heartbeat import with_heartbeat
+from app.services.price_distribution import (
+    DISTRIBUTION_GRANULARITIES,
+    compute_price_distribution,
+)
 from app.services.stock_analyzer import LEVEL_DAYS, _clean_rows, analyze_stock_stream, level_window
 
 logger = logging.getLogger(__name__)
@@ -145,6 +151,24 @@ def get_levels(
         "rows": _clean_rows(df, ["date", "open", "high", "low", "close", "volume", "amount", "change_pct"]),
         "series": series,
     }
+
+
+@router.get("/price-distribution")
+def get_price_distribution(
+    request: Request,
+    symbol: Annotated[str, Query(description="标的代码,如 000001.SZ")],
+    start: Annotated[date, Query(description="开始日期 YYYY-MM-DD")],
+    end: Annotated[date, Query(description="结束日期 YYYY-MM-DD")],
+    granularity: Annotated[int, Query(description="时间粒度(分钟): 1/5/15/30/60")] = 1,
+):
+    """按选定时间范围与粒度统计每日最低价/最高价出现时刻的分布。"""
+    if not symbol:
+        raise HTTPException(400, "symbol 不能为空")
+    if granularity not in DISTRIBUTION_GRANULARITIES:
+        raise HTTPException(400, "granularity 仅支持 1/5/15/30/60")
+    if start > end:
+        raise HTTPException(400, "开始日期不能晚于结束日期")
+    return compute_price_distribution(request.app.state.repo, symbol, start, end, granularity)
 
 
 class AnalyzeRequest(BaseModel):

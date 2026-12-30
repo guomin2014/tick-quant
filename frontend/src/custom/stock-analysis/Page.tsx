@@ -1,6 +1,6 @@
 import { useState, useEffect } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { Sparkles, LineChart, History as HistoryIcon, Loader2, ExternalLink, Bell, AlertTriangle } from 'lucide-react'
+import { Sparkles, LineChart, History as HistoryIcon, Loader2, ExternalLink, Bell, AlertTriangle, Activity } from 'lucide-react'
 import { PageHeader } from '@/components/PageHeader'
 import { EmptyState } from '@/components/EmptyState'
 import { StockFinancialSearch } from '@/components/financials/StockFinancialSearch'
@@ -8,6 +8,7 @@ import { StockPreviewDialog } from '@/components/StockPreviewDialog'
 import { LastStockChip } from '@/components/LastStockChip'
 import { AnalysisKChart, type PriceLevel, type LevelType } from '@/components/stock-analysis/AnalysisKChart'
 import { PriceAlertDialog } from '@/components/stock-analysis/PriceAlertDialog'
+import { PriceDistributionDialog } from '@/components/stock-analysis/PriceDistributionDialog'
 import { api } from '@/lib/api'
 import { useLastStock } from '@/lib/useLastStock'
 import { QK } from '@/lib/queryKeys'
@@ -33,6 +34,7 @@ export function StockAnalysis() {
   const [confirmReport, setConfirmReport] = useState<{ id: string; created_at: string; focus: string } | null>(null)
   const [previewSymbol, setPreviewSymbol] = useState<string | null>(null)
   const [showPriceAlerts, setShowPriceAlerts] = useState(false)
+  const [showPriceDistribution, setShowPriceDistribution] = useState(false)
   const { last: lastStock, remember: rememberStock } = useLastStock('stock-analysis')
 
   // 进入页面立即加载历史报告(供右侧常驻列表)。store 内部有 historyLoaded 去重, 重复调用安全。
@@ -52,6 +54,7 @@ export function StockAnalysis() {
     setName(nm)
     setConfirmReport(null)
     setShowPriceAlerts(false)
+    setShowPriceDistribution(false)
     rememberStock(sym, nm)
   }
 
@@ -123,6 +126,14 @@ export function StockAnalysis() {
                 <Bell className="h-3.5 w-3.5" />
                 点位提醒
               </button>
+              <button
+                onClick={() => setShowPriceDistribution(true)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-btn border border-sky-400/25 bg-sky-400/[0.08] text-sky-300 text-xs font-medium hover:border-sky-400/40 hover:bg-sky-400/[0.12] transition-all"
+                title="查看价格正态分布"
+              >
+                <Activity className="h-3.5 w-3.5" />
+                价格正态分布
+              </button>
             </>
           )}
         </div>
@@ -168,6 +179,15 @@ export function StockAnalysis() {
           symbol={symbol}
           name={name}
           onClose={() => setShowPriceAlerts(false)}
+        />
+      )}
+
+      {showPriceDistribution && symbol && (
+        <PriceDistributionDialog
+          key={symbol}
+          symbol={symbol}
+          name={name}
+          onClose={() => setShowPriceDistribution(false)}
         />
       )}
     </>
