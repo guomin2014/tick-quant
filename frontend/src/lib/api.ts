@@ -1858,6 +1858,17 @@ export interface ConceptLeaderResult {
   stocks: Record<string, ConceptLeaderStock>
 }
 
+/** 概念龙头 AI 分析缓存 (GET /concept-leader/ai-analysis) */
+export interface ConceptLeaderAiAnalysis {
+  found: boolean
+  content?: string
+  /** 缓存对应的统计窗口结束日, 与当前 as_of 比较判断是否过期 */
+  window_end?: string | null
+  window_start?: string | null
+  generated_at?: string | null
+  tab_label?: string
+}
+
 // ===== Backtest =====
 export interface BacktestResult {
   run_id: string
@@ -4641,6 +4652,95 @@ export const api = {
     if (params.mappings.length) qs.set('mappings', JSON.stringify(params.mappings))
     if (params.excludedConcepts.length) qs.set('exclude_concepts', JSON.stringify(params.excludedConcepts))
     return request<ConceptLeaderResult>(`/api/screener/concept-leader?${qs.toString()}`)
+  },
+
+  /** 概念龙头 AI 分析: 读取本地缓存 (found=false 表示需发起流式分析) */
+  conceptLeaderAiGet: (params: {
+    tabKey: string
+    windowDays: number
+    recentDays: number
+    leaderDays: number
+    topN: number
+    mappings: ConceptLeaderMappingRule[]
+    excludedConcepts: string[]
+  }) => {
+    const qs = new URLSearchParams()
+    const intParam = (value: unknown, fallback: number) => {
+      const n = Number(value)
+      return Number.isFinite(n) ? String(Math.round(n)) : String(fallback)
+    }
+    qs.set('tab_key', params.tabKey)
+    qs.set('window_days', intParam(params.windowDays, 30))
+    qs.set('recent_days', intParam(params.recentDays, 3))
+    qs.set('leader_days', intParam(params.leaderDays, 5))
+    qs.set('top_n', intParam(params.topN, 10))
+    if (params.mappings.length) qs.set('mappings', JSON.stringify(params.mappings))
+    if (params.excludedConcepts.length) qs.set('exclude_concepts', JSON.stringify(params.excludedConcepts))
+    return request<ConceptLeaderAiAnalysis>(`/api/screener/concept-leader/ai-analysis?${qs.toString()}`)
+  },
+
+  /** 概念龙头 AI 分析: NDJSON 流式生成, 完成后后端写入本地缓存 */
+  async *conceptLeaderAiAnalyzeStream(params: {
+    tabKey: string
+    windowDays: number
+    recentDays: number
+    leaderDays: number
+    topN: number
+    mappings: ConceptLeaderMappingRule[]
+    excludedConcepts: string[]
+  }): AsyncGenerator<{
+    type: 'meta' | 'delta' | 'error' | 'done' | 'ping'
+    tab_key?: string
+    tab_label?: string
+    as_of?: string
+    window_start?: string
+    day_count?: number
+    stock_count?: number
+    summary?: string
+    content?: string
+    window_end?: string
+    message?: string
+  }> {
+    const res = await fetch('/api/screener/concept-leader/ai-analysis', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        tab_key: params.tabKey,
+        window_days: params.windowDays,
+        recent_days: params.recentDays,
+        leader_days: params.leaderDays,
+        top_n: params.topN,
+        mappings: params.mappings.length ? params.mappings : null,
+        exclude_concepts: params.excludedConcepts.length ? params.excludedConcepts : null,
+      }),
+    })
+    if (!res.ok) {
+      let detail = ''
+      try { const j = JSON.parse(await res.text()); detail = j.detail ?? j.message ?? '' } catch { /* ignore */ }
+      const msg = detail || `${res.status} ${res.statusText}`
+      toast(msg, 'error')
+      throw new Error(msg)
+    }
+    if (!res.body) throw new Error('响应无 body')
+
+    const reader = res.body.getReader()
+    const decoder = new TextDecoder()
+    let buf = ''
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (done) break
+      buf += decoder.decode(value, { stream: true })
+      const lines = buf.split('\n')
+      buf = lines.pop() ?? ''
+      for (const line of lines) {
+        const s = line.trim()
+        if (!s) continue
+        try { yield JSON.parse(s) } catch { /* ignore */ }
+      }
+    }
+    if (buf.trim()) {
+      try { yield JSON.parse(buf.trim()) } catch { /* ignore */ }
+    }
   },
 
   backtestStatus: () => request<{ available: boolean }>('/api/backtest/status'),

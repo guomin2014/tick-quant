@@ -1994,6 +1994,166 @@ def concept_leader(
     )
 
 
+def _concept_leader_params(
+    *,
+    tab_key: str | None,
+    window_days: int,
+    recent_days: int,
+    leader_days: int,
+    top_n: int,
+    mappings: str | None,
+    exclude_concepts: str | None,
+):
+    """概念龙头 AI 分析的公共参数解析; 非法输入 fail-closed 抛 400。"""
+    from app.services.concept_leader import parse_concept_mappings, parse_excluded_concepts
+
+    if not tab_key or not tab_key.strip():
+        raise HTTPException(status_code=400, detail="tab_key 不能为空")
+    try:
+        rules = parse_concept_mappings(mappings)
+        excluded = parse_excluded_concepts(exclude_concepts)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {
+        "tab_key": tab_key.strip(),
+        "window_days": window_days,
+        "recent_days": recent_days,
+        "leader_days": leader_days,
+        "top_n": top_n,
+        "mappings": rules,
+        "excluded_concepts": excluded,
+    }
+
+
+@router.get("/concept-leader/ai-analysis")
+def concept_leader_ai_analysis_get(
+    request: Request,
+    tab_key: str = Query(..., min_length=1, description="当前 tab key, 如 leader / concept:xxx"),
+    window_days: int = Query(30, ge=1, le=250),
+    recent_days: int = Query(3, ge=1, le=60),
+    leader_days: int = Query(5, ge=1, le=60),
+    top_n: int = Query(10, ge=1, le=50),
+    mappings: str | None = Query(None),
+    exclude_concepts: str | None = Query(None),
+):
+    """读取本地缓存的概念龙头 AI 分析; 无缓存返回 found=false。
+
+    缓存按 (tab_key + 统计参数指纹) 分文件存储, window_end 为统计窗口
+    结束日基线; 是否过期由前端对比当前 as_of 判断。
+    """
+    from app.services import concept_leader_ai
+
+    params = _concept_leader_params(
+        tab_key=tab_key,
+        window_days=window_days,
+        recent_days=recent_days,
+        leader_days=leader_days,
+        top_n=top_n,
+        mappings=mappings,
+        exclude_concepts=exclude_concepts,
+    )
+    fp = concept_leader_ai._params_fingerprint(
+        params["tab_key"],
+        params["window_days"],
+        params["recent_days"],
+        params["leader_days"],
+        params["top_n"],
+        params["mappings"],
+        params["excluded_concepts"],
+    )
+    record = concept_leader_ai.load_analysis(request.app.state.repo.store.data_dir, fp)
+    if record is None:
+        return {"found": False}
+    return {
+        "found": True,
+        "content": record.get("content"),
+        "window_end": record.get("window_end"),
+        "window_start": record.get("window_start"),
+        "generated_at": record.get("generated_at"),
+        "tab_label": record.get("tab_label"),
+    }
+
+
+class ConceptLeaderAiRequest(BaseModel):
+    """AI 梯队分析请求: 与 concept-leader 查询同一套统计参数 + tab_key。"""
+
+    tab_key: str
+    window_days: int = 30
+    recent_days: int = 3
+    leader_days: int = 5
+    top_n: int = 10
+    mappings: list[dict[str, Any]] | None = None
+    exclude_concepts: list[str] | None = None
+
+
+@router.post("/concept-leader/ai-analysis")
+async def concept_leader_ai_analysis_post(request: Request, req: ConceptLeaderAiRequest):
+    """AI 梯队分析 — NDJSON 流式返回, 完成后写入本地缓存。
+
+    协议同轮动分析: meta / delta / error / done。
+    """
+    import json as _json
+
+    from fastapi.responses import StreamingResponse
+
+    from app.services import concept_leader_ai
+    from app.services.concept_leader import (
+        parse_concept_mappings,
+        parse_excluded_concepts,
+    )
+    from app.services.ndjson_heartbeat import with_heartbeat
+
+    if not req.tab_key or not req.tab_key.strip():
+        raise HTTPException(status_code=400, detail="tab_key 不能为空")
+    window_days = max(1, min(250, req.window_days))
+    recent_days = max(1, min(60, req.recent_days))
+    leader_days = max(1, min(60, req.leader_days))
+    top_n = max(1, min(50, req.top_n))
+
+    # POST 体使用结构化 JSON, 序列化后复用与 GET 一致的 fail-closed 解析
+    try:
+        mappings = parse_concept_mappings(
+            _json.dumps(req.mappings, ensure_ascii=False) if req.mappings else None
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    try:
+        excluded = parse_excluded_concepts(
+            _json.dumps(req.exclude_concepts, ensure_ascii=False)
+            if req.exclude_concepts
+            else None
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    repo = request.app.state.repo
+    quote_service = getattr(request.app.state, "quote_service", None)
+    depth_service = getattr(request.app.state, "depth_service", None)
+
+    async def stream_gen():
+        async for chunk in with_heartbeat(
+            concept_leader_ai.analyze_stream(
+                repo,
+                tab_key=req.tab_key.strip(),
+                window_days=window_days,
+                recent_days=recent_days,
+                leader_days=leader_days,
+                top_n=top_n,
+                mappings=mappings,
+                excluded_concepts=excluded,
+                quote_service=quote_service,
+                depth_service=depth_service,
+            ),
+        ):
+            yield chunk + "\n"
+
+    return StreamingResponse(
+        stream_gen(),
+        media_type="application/x-ndjson",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
 @router.get("/stock-concepts")
 def stock_concepts(
     request: Request,
