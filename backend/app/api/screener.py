@@ -1764,7 +1764,7 @@ def limit_ladder_compare(request: Request, as_of: Optional[date] = None):
     try:
         prev_lf = pl.scan_parquet(prev_parquet, glob=False)
         pcols = prev_lf.collect_schema().names()
-        need = [c for c in ("symbol", "consecutive_limit_ups", "raw_close", "turnover_rate") if c in pcols]
+        need = [c for c in ("symbol", "consecutive_limit_ups", "raw_close", "close", "turnover_rate") if c in pcols]
         prev_df = (
             prev_lf.select(need)
             .filter(pl.col("consecutive_limit_ups").fill_null(0) > 0)
@@ -1806,6 +1806,7 @@ def limit_ladder_compare(request: Request, as_of: Optional[date] = None):
         chg = (float(raw_close) / base - 1.0) if raw_close and base else None
         prev_map[sym] = {
             "symbol": sym, "boards": boards, "change_pct": chg,
+            "close": row.get("close"),
             "turnover_rate": row.get("turnover_rate"),
         }
 
@@ -1855,7 +1856,7 @@ def limit_ladder_compare(request: Request, as_of: Optional[date] = None):
     df_today = svc._load_enriched_for_date(as_of)
     if not df_today.is_empty() and "symbol" in df_today.columns:
         tcols = [c for c in ("symbol", "consecutive_limit_ups", "change_pct", "name",
-                             "turnover_rate", "signal_limit_up", "signal_broken_limit_up")
+                             "close", "turnover_rate", "signal_limit_up", "signal_broken_limit_up")
                  if c in df_today.columns]
         sub_all = df_today.filter(pl.col("symbol").is_in(list(prev_map.keys())))
         for row in sub_all.select(tcols).iter_rows(named=True):
@@ -1875,6 +1876,7 @@ def limit_ladder_compare(request: Request, as_of: Optional[date] = None):
         curr_by_boards.setdefault(boards, []).append({
             "symbol": sym,
             "name": str(nm) if nm else name_map.get(sym),
+            "close": t.get("close"),
             "change_pct": t.get("change_pct"),
             "turnover_rate": t.get("turnover_rate"),
             **_pool_extra(pool_today, sym),
@@ -1889,6 +1891,7 @@ def limit_ladder_compare(request: Request, as_of: Optional[date] = None):
         prev_by_boards.setdefault(info["boards"], []).append({
             "symbol": sym,
             "name": info["name"] or (str(t["name"]) if t.get("name") else None),
+            "close": t.get("close") if t.get("close") is not None else info.get("close"),
             "change_pct": t.get("change_pct") if t.get("change_pct") is not None else info["change_pct"],
             "turnover_rate": t.get("turnover_rate") if t.get("turnover_rate") is not None else info.get("turnover_rate"),
             "broken": bool(t.get("signal_broken_limit_up")),
@@ -1933,6 +1936,7 @@ def limit_ladder_compare(request: Request, as_of: Optional[date] = None):
     for r in rows:
         for key in ("prev", "curr"):
             for s in r[key]:
+                s["close"] = _f(s.get("close"))
                 s["change_pct"] = _f(s.get("change_pct"))
                 s["turnover_rate"] = _f(s.get("turnover_rate"))
 

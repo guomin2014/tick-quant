@@ -27,10 +27,10 @@ def _write_partition(root, d: date, rows: list[dict]) -> None:
 def _make_repo(tmp_path):
     # 昨日涨停: A=2板, B=1板, C=3板; raw_close/前收 → 涨跌幅 10%/20%/30%
     _write_partition(tmp_path, PREV, [
-        {"symbol": "000001.SZ", "consecutive_limit_ups": 2, "raw_close": 11.0},
-        {"symbol": "000002.SZ", "consecutive_limit_ups": 1, "raw_close": 12.0},
-        {"symbol": "000003.SZ", "consecutive_limit_ups": 3, "raw_close": 13.0},
-        {"symbol": "000004.SZ", "consecutive_limit_ups": 0, "raw_close": 9.0},  # 非涨停, 不计入
+        {"symbol": "000001.SZ", "consecutive_limit_ups": 2, "raw_close": 11.0, "close": 11.0},
+        {"symbol": "000002.SZ", "consecutive_limit_ups": 1, "raw_close": 12.0, "close": 12.0},
+        {"symbol": "000003.SZ", "consecutive_limit_ups": 3, "raw_close": 13.0, "close": 13.0},
+        {"symbol": "000004.SZ", "consecutive_limit_ups": 0, "raw_close": 9.0, "close": 9.0},  # 非涨停, 不计入
     ])
     _write_partition(tmp_path, PREV2, [
         {"symbol": "000001.SZ", "raw_close": 10.0},
@@ -46,6 +46,7 @@ def _make_repo(tmp_path):
         "signal_limit_up": [True, True, False, True, True],
         "signal_broken_limit_up": [False, False, True, False, False],
         "consecutive_limit_ups": [3, 2, 0, 1, 1],
+        "close": [12.1, 13.2, 13.0, 4.5, 5.5],
         "change_pct": [0.10, 0.10, -0.02, 0.10, 0.10],
     })
     instruments = pl.DataFrame({
@@ -103,6 +104,7 @@ def test_limit_ladder_compare(tmp_path):
     r2 = rows[2]
     assert r2["curr_boards"] == 3 and r2["curr_count"] == 1
     assert r2["curr"][0]["symbol"] == "000001.SZ"
+    assert r2["curr"][0]["close"] == pytest.approx(12.1)
     assert r2["rate"] == 1.0
 
     r1 = rows[1]

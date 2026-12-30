@@ -56,6 +56,8 @@ interface ExtFieldConfig {
   industry?: ExtFieldItem
   /** 炸板/断板过滤配置 */
   bf?: BrokenFailedConfig
+  /** 低价股定义: 收盘价低于该值(元)视为低价股, 默认 1 */
+  lowPriceThreshold?: number
   /** 显示概念分布统计 */
   showConceptStats?: boolean
   /** 显示行业分布统计 */
@@ -65,6 +67,9 @@ interface ExtFieldConfig {
   /** 显示分组行业分布统计 */
   showIndustryGroupStats?: boolean
 }
+
+/** 低价股默认定义: 收盘价低于 1 元 */
+export const DEFAULT_LOW_PRICE_THRESHOLD = 1
 
 const DEFAULT_BF: BrokenFailedConfig = {
   brokenMinBoards: 0,
@@ -779,13 +784,15 @@ function CompareTierCell({ title, count, stocks, onStockClick, className, fill }
   )
 }
 
-function CompareView({ data, isLoading, isError, onRetry, onStockClick, filterKeys }: {
+function CompareView({ data, isLoading, isError, onRetry, onStockClick, filterKeys, showLowPrice, lowPriceThreshold }: {
   data?: LimitLadderCompare
   isLoading?: boolean
   isError?: boolean
   onRetry?: () => void
   onStockClick: (symbol: string, name?: string) => void
   filterKeys: Set<FilterKey>
+  showLowPrice: boolean
+  lowPriceThreshold: number
 }) {
   if (isLoading) {
     return <div className="flex items-center justify-center py-16 text-muted text-sm">加载晋级对比…</div>
@@ -798,7 +805,8 @@ function CompareView({ data, isLoading, isError, onRetry, onStockClick, filterKe
   // 过滤后重算各层与汇总的计数、晋级率、炸板率, 保持口径一致
   const boardKeys = [...filterKeys].filter(k => !isStatusKey(k))
   const stockOk = (s: LimitCompareStock) =>
-    boardKeys.length === 0 || boardKeys.some(k => matchBoardFilter(s.symbol, s.name, k))
+    (showLowPrice || !isLowPriceStock(s, lowPriceThreshold))
+    && (boardKeys.length === 0 || boardKeys.some(k => matchBoardFilter(s.symbol, s.name, k)))
   const viewRows = data.rows
     .map(r => {
       const prev = r.prev.filter(stockOk)
@@ -1200,6 +1208,16 @@ export function matchBoardFilter(symbol: string, name: string | null | undefined
   return matchBoardFilterShared(symbol, name, key as BoardFilterKey)
 }
 
+/** 低价股: 收盘价低于阈值; 未选中"低价股"分组时隐藏。收盘价缺失时保留显示。 */
+export function isLowPriceStock(
+  stock: Pick<LimitLadderStock, 'close'>,
+  threshold = DEFAULT_LOW_PRICE_THRESHOLD,
+): boolean {
+  const close = stock.close
+  const limit = Number.isFinite(threshold) && threshold > 0 ? threshold : DEFAULT_LOW_PRICE_THRESHOLD
+  return close != null && Number.isFinite(close) && close < limit
+}
+
 export function matchFilter(stock: LimitLadderStock, key: FilterKey): boolean {
   const s = stock.symbol
   switch (key) {
@@ -1222,10 +1240,14 @@ function isStatusKey(key: FilterKey): boolean {
   return key === 'limit_up' || key === 'limit_down' || key === 'broken' || key === 'recovery' || key === 'failed'
 }
 
-function filterTiers(tiers: LimitLadderTier[], keys: Set<FilterKey>, bf?: BrokenFailedConfig): LimitLadderTier[] {
+function filterTiers(
+  tiers: LimitLadderTier[],
+  keys: Set<FilterKey>,
+  bf?: BrokenFailedConfig,
+  showLowPrice = true,
+  lowPriceThreshold = DEFAULT_LOW_PRICE_THRESHOLD,
+): LimitLadderTier[] {
   const cfg = { ...DEFAULT_BF, ...bf }
-  if (keys.size === 0) return tiers
-
   const statusKeys = [...keys].filter(isStatusKey)
   const boardKeys = [...keys].filter(k => !isStatusKey(k))
 
@@ -1233,6 +1255,8 @@ function filterTiers(tiers: LimitLadderTier[], keys: Set<FilterKey>, bf?: Broken
     .map(t => ({
       ...t,
       stocks: t.stocks.filter(s => {
+        // 低价股分组: 默认显示, 取消选中后隐藏 (独立于板块组的多选)
+        if (!showLowPrice && isLowPriceStock(s, lowPriceThreshold)) return false
         // 炸板/翘板：先按 boards 阈值过滤 (broken 涨停侧, recovery 跌停侧共用 broken 配置)
         const isBrokenLike = s.status === 'broken' || s.status === 'recovery'
         if (isBrokenLike && (cfg.brokenMinBoards ?? 0) > 0 && t.boards < (cfg.brokenMinBoards ?? 0)) return false
@@ -1863,8 +1887,8 @@ function Toggle({ label, checked, onChange }: { label: string; checked: boolean;
 }
 
 /** 数字输入行 */
-function NumInput({ label, value, onChange, min, max, placeholder }: {
-  label: string; value: number | undefined; onChange: (v: number | undefined) => void; min?: number; max?: number; placeholder?: string
+function NumInput({ label, value, onChange, min, max, step, placeholder }: {
+  label: string; value: number | undefined; onChange: (v: number | undefined) => void; min?: number; max?: number; step?: number; placeholder?: string
 }) {
   return (
     <label className="flex items-center justify-between gap-2 text-xs">
@@ -1873,6 +1897,7 @@ function NumInput({ label, value, onChange, min, max, placeholder }: {
         type="number"
         min={min}
         max={max}
+        step={step}
         value={value ?? ''}
         onChange={e => {
           let v = e.target.value ? Number(e.target.value) : undefined
@@ -2110,6 +2135,22 @@ function ExtConfigDialog({ fields, onSave, onClose }: {
           <div className="flex-1 min-w-0 p-3" style={{ minWidth: 160 }}>
             <span className="text-[10px] font-semibold text-muted uppercase tracking-wider mb-2 block">炸板/断板</span>
             <BrokenFailedSection bf={{ ...DEFAULT_BF, ...draft.bf }} onChange={v => setDraft(d => ({ ...d, bf: v }))} />
+            <div className="h-px bg-border my-3" />
+            <span className="text-[10px] font-semibold text-lime-400 uppercase tracking-wider mb-2 block">低价股</span>
+            <div className="space-y-2">
+              <NumInput
+                label="股价低于（元）"
+                value={draft.lowPriceThreshold ?? DEFAULT_LOW_PRICE_THRESHOLD}
+                onChange={v => setDraft(d => ({ ...d, lowPriceThreshold: v }))}
+                min={0.01}
+                max={1000}
+                step={0.01}
+                placeholder="1"
+              />
+              <span className="text-[10px] text-muted block">
+                收盘价低于该值视为低价股，默认 {DEFAULT_LOW_PRICE_THRESHOLD} 元
+              </span>
+            </div>
           </div>
         </div>
         {/* 底部按钮 */}
@@ -2143,6 +2184,7 @@ function LimitLadderView({ search }: { search: string }) {
   const [viewMode, setViewMode] = useState<LadderViewMode>(() => storage.limitLadderViewMode.get('chart'))
   const [compareMode, setCompareMode] = useState(() => storage.limitLadderCompare.get(false))
   const [filterKeys, setFilterKeys] = useState<Set<FilterKey>>(() => entryDirection ? defaultFilterKeys(entryDirection) : loadFilterKeys())
+  const [showLowPrice, setShowLowPrice] = useState(() => storage.limitLadderLowPrice.get(true))
   const [extFields, setExtFields] = useState<ExtFieldConfig>(loadExtFields)
   const [showExtConfig, setShowExtConfig] = useState(false)
   const [showExt] = useState(() => storage.limitLadderShowExt.get({ concept: true, industry: true }))
@@ -2208,6 +2250,14 @@ function LimitLadderView({ search }: { search: string }) {
     })
   }, [])
 
+  const toggleLowPrice = useCallback(() => {
+    setShowLowPrice(prev => {
+      const next = !prev
+      storage.limitLadderLowPrice.set(next)
+      return next
+    })
+  }, [])
+
   const handleSaveExtFields = useCallback((f: ExtFieldConfig) => {
     setExtFields(f)
     storage.limitLadderExtFields.set(f)
@@ -2248,8 +2298,14 @@ function LimitLadderView({ search }: { search: string }) {
   }, [asOf, data?.as_of])
 
   const rawTiers = data?.tiers ?? []
+  const lowPriceThreshold = extFields.lowPriceThreshold != null && Number.isFinite(extFields.lowPriceThreshold) && extFields.lowPriceThreshold > 0
+    ? extFields.lowPriceThreshold
+    : DEFAULT_LOW_PRICE_THRESHOLD
   // filterTiers 每次返回新数组, 不 memo 会破坏 React.memo(StockCard) 且全梯队二次排序
-  const tiers = useMemo(() => filterTiers(rawTiers, filterKeys, extFields.bf), [rawTiers, filterKeys, extFields.bf])
+  const tiers = useMemo(
+    () => filterTiers(rawTiers, filterKeys, extFields.bf, showLowPrice, lowPriceThreshold),
+    [rawTiers, filterKeys, extFields.bf, showLowPrice, lowPriceThreshold],
+  )
   const displayDate = data?.as_of ?? asOf
 
   // 单源: 梯队按展示同款过滤+排序一次 (监控优先 → 状态 → 封单量),
@@ -2529,6 +2585,24 @@ function LimitLadderView({ search }: { search: string }) {
             ))}
 
             <div className="w-px h-4 bg-border mx-1" />
+
+            {/* 低价股分组: 默认选中显示, 取消选中隐藏 (独立开关; 阈值在配置中定义) */}
+            <button
+              onClick={toggleLowPrice}
+              aria-pressed={showLowPrice}
+              title={showLowPrice
+                ? `当前显示低于${lowPriceThreshold}元的低价股，点击隐藏`
+                : `当前隐藏低于${lowPriceThreshold}元的低价股，点击显示`}
+              className={`px-2 py-1 text-xs transition-colors ${
+                showLowPrice
+                  ? 'bg-accent/15 text-accent font-medium'
+                  : 'text-secondary hover:text-foreground hover:bg-surface'
+              }`}
+            >
+              低价股
+            </button>
+
+            <div className="w-px h-4 bg-border mx-1" />
             <button
               onClick={() => setShowExtConfig(true)}
               className="p-1.5 hover:bg-surface text-muted hover:text-accent"
@@ -2589,6 +2663,8 @@ function LimitLadderView({ search }: { search: string }) {
             onRetry={refetchCompare}
             onStockClick={handleStockClick}
             filterKeys={filterKeys}
+            showLowPrice={showLowPrice}
+            lowPriceThreshold={lowPriceThreshold}
           />
         ) : groupBy === 'none' ? (
           sortedTiers.map(t => (

@@ -1745,6 +1745,8 @@ export interface LimitLadderResult {
 export interface LimitCompareStock {
   symbol: string
   name?: string | null
+  /** 收盘价 (低价股过滤使用) */
+  close?: number | null
   change_pct?: number | null
   /** 换手率(%) — enriched turnover_rate */
   turnover_rate?: number | null

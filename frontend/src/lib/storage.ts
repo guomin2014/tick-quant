@@ -164,6 +164,9 @@ export const storage = {
   /** 连板梯队板块筛选 */
   limitLadderBoard:     kv<string[]>('limit-ladder-board-filter'),
 
+  /** 连板梯队 是否显示低价股 (默认显示; 阈值在连板梯队配置中定义) */
+  limitLadderLowPrice:  kv<boolean>('limit-ladder-low-price'),
+
   /** 连板梯队 ext 字段配置 */
   limitLadderExtFields: kv<Record<string, any>>('limit-ladder-ext-fields'),
 
