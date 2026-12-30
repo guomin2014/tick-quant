@@ -1,7 +1,7 @@
 import { Suspense, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { motion, AnimatePresence } from 'framer-motion'
-import { X, RefreshCw, Clock, LineChart, Star, RadioTower, Bell, Maximize2, Minimize2, Activity, Settings, ChevronDown, Calendar, Check, BookmarkPlus } from 'lucide-react'
+import { X, RefreshCw, Clock, LineChart, Star, RadioTower, Bell, Maximize2, Minimize2, Activity, Settings, ChevronDown, Calendar, Check, BookmarkPlus, ChartSpline } from 'lucide-react'
 import { api, type Preferences, type StockPreviewSidePrefs } from '@/lib/api'
 import { QK } from '@/lib/queryKeys'
 import { cn } from '@/lib/cn'
@@ -20,6 +20,7 @@ import { StockIntradayChart } from '@/components/StockIntradayChart'
 import { DatePicker } from '@/components/DatePicker'
 import { RuleEditor } from '@/components/monitor/RuleEditor'
 import { PriceAlertDialog } from '@/components/stock-analysis/PriceAlertDialog'
+import { PriceDistributionDialog } from '@/components/stock-analysis/PriceDistributionDialog'
 import { buildMonitorPriceLines } from '@/lib/price-alerts'
 import { usePreferences } from '@/lib/useSharedQueries'
 import { useDialogBackdrop } from '@/lib/useDialogBackdrop'
@@ -195,6 +196,7 @@ export function StockPreviewDialogContent({ symbol, name, strategyDate, onClose,
   const [settingsDialog, setSettingsDialog] = useState<{ mode: 'defaults' | 'info-bar'; tab?: 'general' | 'periods' } | null>(null)
   const customNames = useCustomSignalNames()
   const [priceAlertDraft, setPriceAlertDraft] = useState<PriceAlertDraft | null>(null)
+  const [priceDistributionOpen, setPriceDistributionOpen] = useState(false)
   const [assetInfo, setAssetInfo] = useState<{ symbol: string; type: 'stock' | 'etf' | 'index' } | null>(null)
   const assetType = assetInfo?.symbol === symbol ? assetInfo.type : undefined
   const handleAssetType = useCallback((type: 'stock' | 'etf' | 'index') => {
@@ -305,7 +307,7 @@ export function StockPreviewDialogContent({ symbol, name, strategyDate, onClose,
     keyOf: navItemKey,
     currentKey: symbol,
     onNavigate: n => onNavigate?.(n.symbol, n.name),
-    blocked: () => !!priceAlertDraft || showMonitorEditor || settingsDialog !== null,
+    blocked: () => !!priceAlertDraft || priceDistributionOpen || showMonitorEditor || settingsDialog !== null,
     wrapHints: { head: '已到榜首', tail: '已到末尾' },
   })
 
@@ -332,13 +334,14 @@ export function StockPreviewDialogContent({ symbol, name, strategyDate, onClose,
         setShowMonitorEditor(false)
         return
       }
+      if (priceDistributionOpen) return
       if (!priceAlertDraft && settingsDialog === null) {
         onCloseRef.current()
       }
     }
     document.addEventListener('keydown', handler)
     return () => document.removeEventListener('keydown', handler)
-  }, [symbol, priceAlertDraft, settingsDialog, showMonitorEditor, periodMenuOpen, rangeMenuOpen])
+  }, [symbol, priceAlertDraft, priceDistributionOpen, settingsDialog, showMonitorEditor, periodMenuOpen, rangeMenuOpen])
 
   // 点击外部关闭周期或区间浮层
   useEffect(() => {
@@ -383,6 +386,7 @@ export function StockPreviewDialogContent({ symbol, name, strategyDate, onClose,
       setMinuteDaysByPeriod({})
     }
     setPriceAlertDraft(null)
+    setPriceDistributionOpen(false)
   }, [symbol, strategyDate])
 
   const minuteHistoryDays = prefs?.minute_history_days ?? null
@@ -979,6 +983,16 @@ export function StockPreviewDialogContent({ symbol, name, strategyDate, onClose,
 
                   <button
                     type="button"
+                    onClick={() => setPriceDistributionOpen(true)}
+                    className="p-1.5 rounded-btn text-sky-400 hover:bg-sky-400/10 transition-colors cursor-pointer"
+                    title="价格正态分布"
+                    aria-label="价格正态分布"
+                  >
+                    <ChartSpline className="h-4 w-4" />
+                  </button>
+
+                  <button
+                    type="button"
                     onClick={() => setShowMonitorEditor(true)}
                     className="p-1.5 rounded-btn text-amber-400 hover:bg-amber-400/10 transition-colors cursor-pointer"
                     title="加监控"
@@ -1422,6 +1436,14 @@ export function StockPreviewDialogContent({ symbol, name, strategyDate, onClose,
           initialTarget={priceAlertDraft.targetPrice}
           initialCurrentPrice={priceAlertDraft.currentPrice}
           onClose={() => setPriceAlertDraft(null)}
+        />
+      )}
+      {symbol && priceDistributionOpen && (
+        <PriceDistributionDialog
+          key={`${symbol}-price-distribution`}
+          symbol={symbol}
+          name={name ?? ''}
+          onClose={() => setPriceDistributionOpen(false)}
         />
       )}
     </AnimatePresence>
