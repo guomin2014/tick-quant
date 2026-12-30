@@ -1330,6 +1330,7 @@ export function StockPreviewDialogContent({ symbol, name, strategyDate, onClose,
                   strategyDate={strategyDate}
                   dateRange={dateRange}
                   period={activeSpec}
+                  showStockConcepts
                   historyDateRange={sharedDailyRange}
                   compactDaily={!!sharedDailyRange || !isNativeDaily}
                   minuteDays={activeSpec.family === 'minute' ? effectiveMinuteKlineDays : undefined}

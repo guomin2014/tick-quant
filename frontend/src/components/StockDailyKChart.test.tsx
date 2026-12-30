@@ -6,13 +6,25 @@ import type { KlineRow } from '@/lib/api'
 import { DEFAULT_STOCK_PREVIEW_PERIODS, findPeriodSpec } from '@/lib/kline-periods'
 import { StockDailyKChart } from './StockDailyKChart'
 
-const fixture = vi.hoisted(() => ({ rows: [
-  { date: '2026-11-03', open: 10, high: 11, low: 10, close: 11, volume: 100, signal_limit_up: true, consecutive_limit_ups: 3 },
-  { date: '2026-11-04', open: 11, high: 12, low: 10, close: 10.5, volume: 100, signal_limit_up: true, signal_broken_limit_up: true },
-  { date: '2026-11-05', open: 10.5, high: 11, low: 10, close: 10.8, volume: 100 },
-  { date: '2026-11-06', open: 10.2, high: 11.88, low: 9.72, close: 9.72, volume: 100, signal_limit_down: true, signal_broken_limit_up: true },
-] as KlineRow[] }))
-vi.mock('@tanstack/react-query', () => ({ useQuery: () => ({ data: fixture, isLoading: false, isError: false }) }))
+const fixture = vi.hoisted(() => ({
+  rows: [
+    { date: '2026-11-03', open: 10, high: 11, low: 10, close: 11, volume: 100, signal_limit_up: true, consecutive_limit_ups: 3 },
+    { date: '2026-11-04', open: 11, high: 12, low: 10, close: 10.5, volume: 100, signal_limit_up: true, signal_broken_limit_up: true },
+    { date: '2026-11-05', open: 10.5, high: 11, low: 10, close: 10.8, volume: 100 },
+    { date: '2026-11-06', open: 10.2, high: 11.88, low: 9.72, close: 9.72, volume: 100, signal_limit_down: true, signal_broken_limit_up: true },
+  ] as KlineRow[],
+  items: [
+    { date: '2026-11-03', concepts: ['AI安全/AI应用', '算力'] },
+    { date: '2026-11-05', concepts: ['网络安全'] },
+  ] as { date: string; concepts: string[] }[],
+}))
+const queryCalls = vi.hoisted(() => [] as any[])
+vi.mock('@tanstack/react-query', () => ({
+  useQuery: (options: any) => {
+    queryCalls.push(options)
+    return { data: fixture, isLoading: false, isError: false }
+  },
+}))
 vi.mock('@/lib/kline', async importOriginal => ({
   ...await importOriginal<typeof import('@/lib/kline')>(), klineDailyQueryOptions: vi.fn(() => ({})),
 }))
@@ -22,13 +34,30 @@ vi.mock('./charts/CustomChart', () => ({ CustomDaily: (props: any) => <output>{J
 
 let host: HTMLDivElement, root: Root
 const originalRows = fixture.rows
+const originalItems = fixture.items.map(item => ({ ...item, concepts: [...item.concepts] }))
+function stubStorage() {
+  const data = new Map<string, string>()
+  vi.stubGlobal('localStorage', {
+    getItem: (key: string) => data.get(key) ?? null,
+    setItem: (key: string, value: string) => { data.set(key, value) },
+    removeItem: (key: string) => { data.delete(key) },
+    clear: () => { data.clear() },
+  })
+}
 beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
-  localStorage.clear()
+  stubStorage()
   fixture.rows = originalRows
+  fixture.items = originalItems.map(item => ({ ...item, concepts: [...item.concepts] }))
+  queryCalls.length = 0
   host = document.createElement('div'); document.body.append(host); root = createRoot(host)
 })
-afterEach(async () => { await act(async () => root.unmount()); host.remove(); localStorage.clear() })
+afterEach(async () => {
+  await act(async () => root.unmount())
+  host.remove()
+  localStorage.clear()
+  vi.unstubAllGlobals()
+})
 const props = () => JSON.parse(host.querySelector('output')!.textContent!)
 const render = async (extra: Partial<Parameters<typeof StockDailyKChart>[0]> = {}) => act(async () => {
   root.render(<StockDailyKChart symbol="605365.SH" renderer="lightweight" {...extra} />)
@@ -46,6 +75,55 @@ it('moves volume comparison controls out of the custom daily toolbar while prese
   expect(props().volumeCompare).toEqual({ enabled: false, days: 7 })
   expect(host.querySelector('[aria-label="开启量能对比"]')).not.toBeNull()
   expect((host.querySelector('[aria-label="量能对比周期"]') as HTMLSelectElement).value).toBe('7')
+})
+
+it('在缺口与异动之间提供概念开关，默认关闭，开启后才查询并传递概念映射', async () => {
+  await render({ showConcepts: true })
+  const buttons = [...host.querySelectorAll('button')]
+  const labels = buttons.map(button => button.textContent)
+  expect(labels.indexOf('概念')).toBeGreaterThan(labels.indexOf('缺口'))
+  expect(labels.indexOf('概念')).toBeLessThan(labels.indexOf('异动'))
+  const conceptButton = buttons.find(button => button.textContent === '概念')!
+  expect(conceptButton.getAttribute('aria-pressed')).toBe('false')
+  expect(props().conceptsByDate).toBeUndefined()
+  // 默认关闭时不请求概念数据
+  expect(queryCalls.some(call => call.queryKey?.[0] === 'stock-concepts' && call.enabled === true)).toBe(false)
+
+  await act(async () => conceptButton.click())
+  expect(conceptButton.getAttribute('aria-pressed')).toBe('true')
+  expect(JSON.parse(localStorage.getItem('stock_daily_show_concepts')!)).toBe(true)
+  expect(props().conceptsByDate).toEqual({
+    '2026-11-03': ['AI安全/AI应用', '算力'],
+    '2026-11-05': ['网络安全'],
+  })
+  const conceptQuery = queryCalls.filter(call => call.queryKey?.[0] === 'stock-concepts').at(-1)!
+  expect(conceptQuery.enabled).toBe(true)
+  expect(conceptQuery.queryKey).toEqual(['stock-concepts', '605365.SH', expect.any(String), expect.any(String)])
+
+  // 卸载重开并切换股票后，概念开关与概念映射仍保持
+  await act(async () => root.unmount())
+  root = createRoot(host)
+  queryCalls.length = 0
+  await render({ showConcepts: true, symbol: '000001.SZ' })
+  const persisted = [...host.querySelectorAll('button')].find(button => button.textContent === '概念')!
+  expect(persisted.getAttribute('aria-pressed')).toBe('true')
+  expect(props().conceptsByDate).toEqual({
+    '2026-11-03': ['AI安全/AI应用', '算力'],
+    '2026-11-05': ['网络安全'],
+  })
+
+  // 周K、分钟周期与 ECharts 渲染器不提供概念入口，也不请求概念数据
+  queryCalls.length = 0
+  await render({
+    showConcepts: true,
+    period: { id: 'weekly', label: '周', family: 'daily_plus', unit: 'week', multiplier: 1, tdxPeriodCode: 6, requiresMinuteCap: false, builtin: true },
+  })
+  expect([...host.querySelectorAll('button')].map(button => button.textContent)).not.toContain('概念')
+  expect(queryCalls.some(call => call.queryKey?.[0] === 'stock-concepts' && call.enabled === true)).toBe(false)
+
+  // 默认不传 showConcepts 时也不显示概念入口
+  await render()
+  expect([...host.querySelectorAll('button')].map(button => button.textContent)).not.toContain('概念')
 })
 
 it('identifies limit events from existing signals, prioritizing a limit-down close over a broken limit-up', async () => {

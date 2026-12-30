@@ -1994,6 +1994,29 @@ def concept_leader(
     )
 
 
+@router.get("/stock-concepts")
+def stock_concepts(
+    request: Request,
+    symbol: str = Query(..., min_length=1, description="标的代码, 如 600000.SH"),
+    start: date | None = None,
+    end: date | None = None,
+):
+    """个股涨停概念: 返回日期范围内每个涨停概念日及对应概念分组。
+
+    数据源与连板梯队/概念龙头一致 (ext_limit_up_concept 的 concept 分组);
+    未指定日期范围时回看最近 60 个分区。供日K在对应交易日展示概念。
+    """
+    from app.services.stock_concepts import StockConceptService
+
+    target = symbol.strip()
+    if not target:
+        raise HTTPException(status_code=400, detail="symbol 不能为空")
+    if start and end and start > end:
+        raise HTTPException(status_code=400, detail="start 不能晚于 end")
+    svc = StockConceptService(request.app.state.repo.store.data_dir)
+    return svc.concepts_in_range(target, start=start, end=end)
+
+
 @router.get("/limit-pools")
 def limit_pools(request: Request, as_of: date | None = None):
     """涨跌停三池 (fuyao 专有): 涨停/跌停/炸板, item 按 symbol 分组的原始字段。

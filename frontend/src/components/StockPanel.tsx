@@ -70,6 +70,8 @@ interface Props {
   showLimitMarkers?: boolean
   defaultMarkerStyle?: DailyMarkerStyle
   showMarkerToggle?: boolean
+  /** 日K工具栏显示涨停股池概念入口 (仅个股详情主日K启用) */
+  showStockConcepts?: boolean
   /** 加监控回调 (传入后信息条显示 RadioTower 图标) */
   onMonitor?: () => void
   onPriceDoubleClick?: (price: number, currentPrice: number) => void
@@ -155,6 +157,7 @@ export function StockPanel({
   showLimitMarkers = true,
   defaultMarkerStyle,
   showMarkerToggle = true,
+  showStockConcepts = false,
   onMonitor,
   onPriceDoubleClick,
   inWatchlist,
@@ -409,6 +412,7 @@ export function StockPanel({
       showLimitMarkers={showLimitMarkers}
       defaultMarkerStyle={defaultMarkerStyle}
       showMarkerToggle={showMarkerToggle}
+      showConcepts={showStockConcepts}
       linkedPrice={sidePanel ? (activeHover?.from === 'side' ? activeHover.price : null) : comparisonPrice ?? linkedPrice}
       onPriceHover={sideVisible ? primaryHover : onPriceHover}
       focusDate={focusDate}

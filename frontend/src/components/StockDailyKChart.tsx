@@ -1,7 +1,8 @@
 import { lazy, Suspense, useCallback, useMemo, useState, type ReactNode } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { PanelRightClose, PanelRightOpen } from 'lucide-react'
-import { type KlineRow } from '@/lib/api'
+import { api, type KlineRow } from '@/lib/api'
+import { QK } from '@/lib/queryKeys'
 import { klineDailyQueryOptions, klineDateRange } from '@/lib/kline'
 import type { ChartPeriodSpec } from '@/lib/kline-periods'
 import { mapDateToPeriodBar, type ResampledDailyRow } from '@/lib/kline-resample'
@@ -36,6 +37,8 @@ interface Props {
   defaultMarkerStyle?: DailyMarkerStyle
   showIndicatorControls?: boolean
   showMarkerToggle?: boolean
+  /** 是否在缺口与异动之间显示涨停股池概念入口 (仅个股详情主日K启用) */
+  showConcepts?: boolean
   showMA?: boolean
   showInfoBar?: boolean
   /** 初始可见蜡烛根数; 'all' = 适配显示全部数据 */
@@ -171,6 +174,7 @@ export function StockDailyKChart({
   defaultMarkerStyle = 'label',
   showIndicatorControls = true,
   showMarkerToggle = true,
+  showConcepts = false,
   showMA = true,
   customIndicators = false,
   showInfoBar = true,
@@ -202,18 +206,39 @@ export function StockDailyKChart({
   const [showAddedMark, setShowAddedMark] = useState(true)
   const gapPreference = isSidePanel ? storage.stockPreviewSideShowGaps : storage.stockDailyShowGaps
   const [showGaps, setShowGaps] = useState(() => gapPreference.get(false) === true)
+  // 涨停概念开关（默认关闭，开启后持久化；切股/切周期保持）
+  const [showConceptLabels, setShowConceptLabels] = useState(() => storage.stockDailyShowConcepts.get(false) === true)
   const [volumeCompare, setVolumeCompare] = useState<VolumeCompareConfig>(() =>
     normalizeVolumeCompare(storage.stockVolumeCompare.get(DEFAULT_VOLUME_COMPARE)),
   )
   const dateRange = externalDateRange ?? getDefaultRange()
   const isNativeDaily = !period || (period.unit === 'day' && period.multiplier === 1)
   const isMinutePeriod = period?.family === 'minute'
+  const conceptsEnabled = showConcepts && showConceptLabels && renderer === 'lightweight' && isNativeDaily
 
   // 查询配置统一来自 klineDailyQueryOptions, 与 StockPanel 信息条/邻近预取共享同一 cache key (只发一次请求)
   const kline = useQuery({
     ...klineDailyQueryOptions(symbol, dateRange, extColumns, compactDaily),
     enabled: !!symbol && !externalRows,
   })
+  const conceptsQuery = useQuery({
+    queryKey: QK.stockConcepts(symbol, dateRange.start, dateRange.end),
+    queryFn: () => api.stockConcepts(symbol, dateRange.start, dateRange.end),
+    enabled: conceptsEnabled && !!symbol,
+    staleTime: 5 * 60_000,
+  })
+  const conceptsByDate = useMemo(() => {
+    if (!conceptsEnabled) return undefined
+    const data = conceptsQuery.data
+    if (!data || !Array.isArray(data.items)) return undefined
+    const map: Record<string, string[]> = {}
+    for (const item of data.items) {
+      if (!item || typeof item.date !== 'string' || !Array.isArray(item.concepts)) continue
+      const day = item.date.slice(0, 10)
+      if (item.concepts.length > 0) map[day] = item.concepts
+    }
+    return Object.keys(map).length > 0 ? map : undefined
+  }, [conceptsEnabled, conceptsQuery.data])
 
   const rawRows: ResampledDailyRow[] = externalRows ?? kline.data?.rows ?? []
   const rows = useMemo(() => toOHLC(rawRows), [rawRows])
@@ -255,6 +280,14 @@ export function StockDailyKChart({
     gapPreference.set(next)
     setShowGaps(next)
   }, [gapPreference, showGaps])
+
+  const toggleConcepts = useCallback(() => {
+    setShowConceptLabels(prev => {
+      const next = !prev
+      storage.stockDailyShowConcepts.set(next)
+      return next
+    })
+  }, [])
 
   const customChart = renderer === 'lightweight' && customIndicators
   const activeSubDefs = (customChart ? [] : activeIndicators)
@@ -337,6 +370,15 @@ export function StockDailyKChart({
                 activeClass="text-[#FB7185] bg-[#FB7185]/12"
                 title={showGaps ? '隐藏未回补跳空缺口（已开启，切股自动保持）' : '显示未回补跳空缺口（开启后切股自动保持）'}
                 onClick={toggleGaps}
+              />
+            )}
+            {showConcepts && renderer === 'lightweight' && isNativeDaily && (
+              <ChartPill
+                active={showConceptLabels}
+                label="概念"
+                activeClass="text-sky-400 bg-sky-400/12"
+                title={showConceptLabels ? '隐藏涨停概念（已开启，切股自动保持）' : '显示涨停概念（开启后切股自动保持）'}
+                onClick={toggleConcepts}
               />
             )}
             {showMarkerToggle && showLimitMarkers && isNativeDaily && (
@@ -424,7 +466,7 @@ export function StockDailyKChart({
           height={chartHeight - (renderer === 'lightweight' ? CHART_LAYOUT.toolbar : 22)}
           showInfoBar={showInfoBar}
           markerStyle={renderer === 'lightweight' ? markerStyle : undefined}
-          {...(renderer === 'lightweight' ? { showGaps } : {})}
+          {...(renderer === 'lightweight' ? { showGaps, conceptsByDate } : {})}
           stockInfo={stockInfo}
           assetType={assetType}
           symbol={symbol}

@@ -23,7 +23,7 @@ export const MINUTE_DATA_QUERY_PREFIXES = new Set([
 export const EXT_DATA_QUERY_PREFIXES = new Set([
   'ext-data', 'ext-data-rows', 'ext-data-schema-all', 'ext-schema-all', 'ext-series',
   'watchlist-enriched', 'screener-cached', 'screener-result-ext', 'dimension-members', 'dimension-intraday',
-  'table-schema', 'custom-signals-options',
+  'table-schema', 'custom-signals-options', 'stock-concepts',
 ])
 
 const screenerCachedPrefix = ['screener-cached'] as const
@@ -116,6 +116,7 @@ export const QK = {
   marketSnapshot:       ['market-snapshot'] as const,
   limitLadder:          (asOf?: string) => ['limit-ladder', asOf] as const,
   conceptLeader:        (asOf: string | undefined, params: string) => ['concept-leader', asOf ?? '', params] as const,
+  stockConcepts:        (symbol: string, start?: string, end?: string) => ['stock-concepts', symbol, start ?? '', end ?? ''] as const,
 
   // Backtest
   backtestStatus:       ['backtest-status'] as const,

@@ -22,7 +22,7 @@ const native = vi.hoisted(() => {
   const stretch = vi.fn()
   const axisPane = { attachPrimitive: vi.fn(), detachPrimitive: vi.fn(), paneIndex: () => 1 }
   const timeScale = { width: () => 500, applyOptions: vi.fn(), getVisibleLogicalRange: vi.fn(() => ({ from: 0, to: 10 })),
-    setVisibleLogicalRange: vi.fn(), fitContent: vi.fn(),
+    setVisibleLogicalRange: vi.fn(), fitContent: vi.fn(), timeToIndex: vi.fn(() => 0),
     subscribeSizeChange: vi.fn((cb: any) => { handlers.resize = cb }), unsubscribeSizeChange: vi.fn(),
     subscribeVisibleLogicalRangeChange: vi.fn((cb: any) => { handlers.zoom = cb }), unsubscribeVisibleLogicalRangeChange: vi.fn() }
   const chart = {
@@ -331,6 +331,49 @@ it('only uses the price pane for date selection and alerts, including an invisib
   expect(onSelect).toHaveBeenCalledWith('2026-11-04')
   expect(onPriceDoubleClick).toHaveBeenCalledWith(12.5, 13)
   expect(native.series[0].coordinateToPrice).not.toHaveBeenCalled()
+})
+
+it('涨停概念只在悬停或焦点命中对应日K时展示，离开或切到非概念K线后隐藏', async () => {
+  const rows = [
+    { date: '2026-11-03', open: 10, high: 11, low: 9, close: 10.5 },
+    { date: '2026-11-04', open: 10.5, high: 11, low: 10, close: 10.8 },
+    { date: '2026-11-05', open: 10.8, high: 12, low: 10.5, close: 11.5 },
+  ]
+  const conceptsByDate = { '2026-11-04': ['AI安全/AI应用', '算力'], '2026-11-05': ['网络安全'] }
+  const render = (focusDate?: string | null) => act(async () => root.render(
+    <LightweightDaily data={rows} conceptsByDate={conceptsByDate} focusDate={focusDate} />,
+  ))
+  const conceptBar = () => host.querySelector('[aria-label="涨停概念"]')
+
+  // 默认既未悬停也未聚焦时不展示概念
+  await render()
+  expect(conceptBar()).toBeNull()
+  expect(host.textContent).not.toContain('AI安全/AI应用')
+
+  // 悬停命中概念日K时展示，且排在「周期」之后
+  await act(async () => native.handlers.hover({ time: rows[1].date }))
+  expect(conceptBar()?.textContent).toContain('AI安全/AI应用')
+  expect(conceptBar()?.textContent).toContain('算力')
+  expect(host.textContent.indexOf('周期 2')).toBeGreaterThan(-1)
+  expect(host.textContent.indexOf('AI安全/AI应用')).toBeGreaterThan(host.textContent.indexOf('周期 2'))
+
+  // 悬停到无概念的K线时不展示
+  await act(async () => native.handlers.hover({ time: rows[0].date }))
+  expect(conceptBar()).toBeNull()
+
+  // 悬停离开后不展示
+  await act(async () => native.handlers.hover({ time: rows[1].date }))
+  expect(conceptBar()).not.toBeNull()
+  await act(async () => native.handlers.hover({}))
+  expect(conceptBar()).toBeNull()
+
+  // 焦点日期命中概念日K时展示
+  await render('2026-11-05')
+  expect(conceptBar()?.textContent).toContain('网络安全')
+
+  // 焦点日期落在无概念K线时不展示
+  await render('2026-11-03')
+  expect(conceptBar()).toBeNull()
 })
 
 it('daily hover uses the previous close for 至今, preserves indicator panes and resets on symbol changes', async () => {

@@ -53,7 +53,7 @@ const eventTextColor = (event: EventMarker, row: OHLC, theme: Theme) => event.ev
   : event.event === 'limit_down' ? EVENT_COLORS.limit_down.label[theme] : eventBodyColor(event.event, row, theme)
 
 export function LightweightDaily({ data, assetType, symbol = '', height = 480, activeIndicators = [], showMA = true, showInfoBar = true,
-  markers = [], ranges, priceLines, showMarkers = true, markerStyle = 'label', showGaps = false, volumeCompare = { enabled: true, days: 1 }, addedDate, strategyDate,
+  markers = [], ranges, priceLines, showMarkers = true, markerStyle = 'label', showGaps = false, conceptsByDate, volumeCompare = { enabled: true, days: 1 }, addedDate, strategyDate,
   linkedPrice, onPriceHover, focusDate, deriveMovingAverages = false, onDateClick, onPriceDoubleClick, visibleBars, stockInfo,
   customIndicatorValues, customVolumeCompare, alignedLayout = false, mainTimeAxis = false, reservedBottomSpace, timeMode = 'daily', periodCode }: DailyChartProps) {
   const rows = useMemo(() => {
@@ -89,6 +89,10 @@ export function LightweightDaily({ data, assetType, symbol = '', height = 480, a
   }), [focusDate, rows])
   const focusedBar = rows[focusedIndex]?.date
   const i = index >= 0 ? index : focusedIndex >= 0 ? focusedIndex : rows.length - 1
+  // 涨停概念仅在悬停或焦点命中某根日K时展示，避免默认最新K线常驻占用信息条
+  const conceptIndex = timeMode === 'daily' ? (index >= 0 ? index : focusedIndex >= 0 ? focusedIndex : -1) : -1
+  const conceptDate = conceptIndex >= 0 ? rows[conceptIndex]?.date.slice(0, 10) : undefined
+  const activeConcepts = conceptDate && conceptsByDate ? conceptsByDate[conceptDate] ?? [] : []
   const current = rows[i], previous = rows[i - 1]
   const events = useMemo(() => {
     const result = new Map<string, EventMarker>()
@@ -263,6 +267,14 @@ export function LightweightDaily({ data, assetType, symbol = '', height = 480, a
         </span>}
         {customMain.flat().map((item, index) => <span key={index} style={{ color: item.color }}>{item.text}</span>)}
         {index >= 0 && previous && <span className="text-secondary">至今 <span style={{ color: rows.at(-1)!.close >= previous.close ? C.up : C.down }}>{fmtPct(rows.at(-1)!.close / previous.close - 1)}</span> · 周期 {rows.length - index}</span>}
+        {activeConcepts.length > 0 && (
+          <span className="inline-flex flex-wrap items-center gap-1" aria-label="涨停概念">
+            <span className="text-muted">概念</span>
+            {activeConcepts.map(concept => (
+              <span key={concept} className="rounded bg-sky-500/10 px-1 py-px text-sky-400">{concept}</span>
+            ))}
+          </span>
+        )}
       </div>
     </div>}
     <FinancialPlot scope={scope} series={model} height={plotHeight} reservedBottomSpace={reservedBottomSpace} paneHeights={paneHeights} pricePrecision={precision} lockPaneHeights={alignedLayout} mainTimeAxis={mainTimeAxis}

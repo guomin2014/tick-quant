@@ -118,6 +118,8 @@ export interface DailyChartProps {
   volumeCompare?: VolumeCompareConfig
   /** 是否在主图叠加未回补跳空缺口色带 */
   showGaps?: boolean
+  /** 涨停概念日期映射: YYYY-MM-DD -> 概念列表; 仅在悬停或焦点命中对应K线时展示 */
+  conceptsByDate?: Record<string, string[]>
   /** 加入自选日 (北京时间 YYYY-MM-DD); 有值且落在当前区间内时, 主图画一条「自选」竖虚线 */
   addedDate?: string | null
 }

@@ -1741,6 +1741,18 @@ export interface LimitLadderResult {
   concept_reasons?: Record<string, string>
 }
 
+/** 个股某个交易日的涨停概念 */
+export interface StockConceptItem {
+  date: string
+  concepts: string[]
+}
+
+/** 个股涨停概念 (来自涨停股池概念分组 ext_limit_up_concept) */
+export interface StockConceptsResult {
+  symbol: string
+  items: StockConceptItem[]
+}
+
 // ===== 连板晋级对比 =====
 export interface LimitCompareStock {
   symbol: string
@@ -4598,6 +4610,14 @@ export const api = {
   /** 连板天梯矩阵 (fuyao 专有; 近 30 交易日, 按日缓存) */
   limitUpLadder: () =>
     request<LimitUpLadderPayload>('/api/screener/limit-up-ladder'),
+
+  /** 个股涨停概念: 按日期范围返回每个涨停概念日及对应概念分组 */
+  stockConcepts: (symbol: string, start?: string, end?: string) => {
+    const params = new URLSearchParams({ symbol })
+    if (start) params.set('start', start)
+    if (end) params.set('end', end)
+    return request<StockConceptsResult>(`/api/screener/stock-concepts?${params.toString()}`)
+  },
 
   conceptLeader: (params: {
     asOf?: string
