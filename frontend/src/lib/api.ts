@@ -1869,6 +1869,87 @@ export interface ConceptLeaderAiAnalysis {
   tab_label?: string
 }
 
+// ===== 题材接力周期 (纯规则确定性分析, 无 AI) =====
+
+export interface ConceptCycleEvent {
+  date: string
+  event: string
+  symbol: string | null
+  name: string
+  boards: string | number | null
+  reason: string
+  chain: number
+  stage: number
+  verdict: string
+  detail: string
+  /** 同日合并前的原始事件明细 (一日期一条记录时保留) */
+  sub_events?: ConceptCycleEvent[]
+}
+
+export interface ConceptCycleMember {
+  symbol: string
+  name: string
+  code: string
+  role: 'leader' | 'follower' | 'rear'
+  limit_count: number
+  max_boards: number
+  ret: number | null
+}
+
+export interface ConceptCycleStage {
+  chain: number
+  stage: number
+  leader: string
+  start: string
+  end: string
+  peak_boards: number
+  peak_date: string
+  status: string
+  end_kind: string
+  members: ConceptCycleMember[]
+}
+
+export interface ConceptCycleChain {
+  chain: number
+  status: string
+  stages: ConceptCycleStage[]
+}
+
+export interface ConceptCycleSeries {
+  dates: string[]
+  close: (number | null)[]
+  up: boolean[]
+  boards: number[]
+}
+
+export interface ConceptLeaderCycleAnalysis {
+  found: boolean
+  fingerprint?: string
+  theme?: string
+  tab_key?: string
+  as_of?: string | null
+  window_start?: string | null
+  analysis_start?: string | null
+  day_count?: number
+  updated_at?: string | null
+  window_end?: string | null
+  generated_at?: string | null
+  overview?: {
+    theme: string
+    stage: string
+    status: string
+    confidence: number
+    leader: string | null
+    leader_name: string
+    updated_at: string
+  }
+  current?: { chain: number | null; stage: number | null; status: string; leader: string | null }
+  chains?: ConceptCycleChain[]
+  events?: ConceptCycleEvent[]
+  series?: Record<string, ConceptCycleSeries>
+  params?: Record<string, any>
+}
+
 // ===== Backtest =====
 export interface BacktestResult {
   run_id: string
@@ -4741,6 +4822,92 @@ export const api = {
     if (buf.trim()) {
       try { yield JSON.parse(buf.trim()) } catch { /* ignore */ }
     }
+  },
+
+  /** 题材接力周期分析: 读取本地缓存 (纯规则计算, 无 AI) */
+  conceptLeaderCycleGet: (params: {
+    tabKey: string
+    windowDays: number
+    recentDays: number
+    leaderDays: number
+    topN: number
+    mappings: ConceptLeaderMappingRule[]
+    excludedConcepts: string[]
+    cycleWindow?: number
+    leaderMinBoards?: number
+    relayMinBoards?: number
+    oscillationDays?: number
+    downStreak?: number
+    fadeLimitDowns?: number
+    divergenceMinBreaks?: number
+    divergenceMinDowns?: number
+  }) => {
+    const qs = new URLSearchParams()
+    const intParam = (value: unknown, fallback: number) => {
+      const n = Number(value)
+      return Number.isFinite(n) ? String(Math.round(n)) : String(fallback)
+    }
+    qs.set('tab_key', params.tabKey)
+    qs.set('window_days', intParam(params.windowDays, 30))
+    qs.set('recent_days', intParam(params.recentDays, 3))
+    qs.set('leader_days', intParam(params.leaderDays, 5))
+    qs.set('top_n', intParam(params.topN, 10))
+    if (params.mappings.length) qs.set('mappings', JSON.stringify(params.mappings))
+    if (params.excludedConcepts.length) qs.set('exclude_concepts', JSON.stringify(params.excludedConcepts))
+    qs.set('cycle_window', intParam(params.cycleWindow, 10))
+    qs.set('leader_min_boards', intParam(params.leaderMinBoards, 3))
+    qs.set('relay_min_boards', intParam(params.relayMinBoards, 3))
+    qs.set('oscillation_days', intParam(params.oscillationDays, 3))
+    qs.set('down_streak', intParam(params.downStreak, 2))
+    qs.set('fade_limit_downs', intParam(params.fadeLimitDowns, 3))
+    qs.set('divergence_min_breaks', intParam(params.divergenceMinBreaks, 3))
+    qs.set('divergence_min_downs', intParam(params.divergenceMinDowns, 3))
+    return request<ConceptLeaderCycleAnalysis>(`/api/screener/concept-leader/cycle?${qs.toString()}`)
+  },
+
+  /** 题材接力周期分析: 同步计算 (秒级) 并写入本地缓存 */
+  conceptLeaderCycleAnalyze: (params: {
+    tabKey: string
+    windowDays: number
+    recentDays: number
+    leaderDays: number
+    topN: number
+    mappings: ConceptLeaderMappingRule[]
+    excludedConcepts: string[]
+    cycleWindow?: number
+    leaderMinBoards?: number
+    relayMinBoards?: number
+    oscillationDays?: number
+    downStreak?: number
+    fadeLimitDowns?: number
+    divergenceMinBreaks?: number
+    divergenceMinDowns?: number
+  }) => {
+    const intParam = (value: unknown, fallback: number) => {
+      const n = Number(value)
+      return Number.isFinite(n) ? Math.round(n) : fallback
+    }
+    return request<ConceptLeaderCycleAnalysis>('/api/screener/concept-leader/cycle', {
+      method: 'POST',
+      timeoutMs: COMPUTE_REQUEST_TIMEOUT_MS,
+      body: JSON.stringify({
+        tab_key: params.tabKey,
+        window_days: intParam(params.windowDays, 30),
+        recent_days: intParam(params.recentDays, 3),
+        leader_days: intParam(params.leaderDays, 5),
+        top_n: intParam(params.topN, 10),
+        mappings: params.mappings.length ? params.mappings : null,
+        exclude_concepts: params.excludedConcepts.length ? params.excludedConcepts : null,
+        cycle_window: intParam(params.cycleWindow, 10),
+        leader_min_boards: intParam(params.leaderMinBoards, 3),
+        relay_min_boards: intParam(params.relayMinBoards, 3),
+        oscillation_days: intParam(params.oscillationDays, 3),
+        down_streak: intParam(params.downStreak, 2),
+        fade_limit_downs: intParam(params.fadeLimitDowns, 3),
+        divergence_min_breaks: intParam(params.divergenceMinBreaks, 3),
+        divergence_min_downs: intParam(params.divergenceMinDowns, 3),
+      }),
+    })
   },
 
   backtestStatus: () => request<{ available: boolean }>('/api/backtest/status'),

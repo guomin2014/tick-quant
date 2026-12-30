@@ -1,0 +1,416 @@
+"""题材接力周期状态机测试。
+
+覆盖: 阶段起点取龙头首板日、阶段编号全局单调递增、一日期一条记录、
+断板日启动新阶段 (卡位/补位龙启动, 个股列只显示龙头)、候选须越过 3 板才确认、
+震荡超时无新首板/旧龙头连续跌停退潮, 以及成分股口径不因概念标签切换截断连板。
+"""
+from datetime import date, timedelta
+from itertools import pairwise
+from types import SimpleNamespace
+
+import polars as pl
+
+from app.services.concept_cycle import _run_machine, build_cycle_analysis
+from app.services.concept_leader import parse_concept_mappings
+
+
+def _days(start: date, n: int) -> list[date]:
+    return [start + timedelta(days=i) for i in range(n)]
+
+
+def _cell(
+    up: bool = False,
+    down: bool = False,
+    *,
+    pct: float = 0.0,
+    boards: int = 0,
+    zhaban: bool = False,
+    limit_time: str | None = None,
+) -> dict:
+    return {
+        "up": up,
+        "down": down,
+        "close": 10.0,
+        "pct": pct,
+        "amount": 1e8,
+        "turnover": 0.05,
+        "mcap": 1e9,
+        "fmv": 8e8,
+        "reason": "放量涨停" if up else "",
+        "ltype": "放量" if up else "",
+        "seal": 1e7 if up else None,
+        "seal_max": 2e7 if up else None,
+        "limit_time": limit_time,
+        "pool_cnt": boards,
+        "concepts": [],
+        "zhaban": zhaban,
+    }
+
+
+def _build_series(
+    days: list[date],
+    specs: dict[str, dict[int, dict]],
+) -> dict[str, dict[str, dict]]:
+    """specs: sym -> {day_idx: cell fields}; 未指定的日子视为非涨停/非跌停。"""
+    out: dict[str, dict[str, dict]] = {}
+    for sym, per_day in specs.items():
+        out[sym] = {}
+        for i, d in enumerate(days):
+            base = dict(per_day.get(i) or {})
+            up = bool(base.pop("up", False))
+            down = bool(base.pop("down", False))
+            cell = _cell(up=up, down=down, **base)
+            out[sym][d.isoformat()] = cell
+    return out
+
+
+def _run(days: list[date], specs: dict[str, dict[int, dict]], **overrides):
+    series = _build_series(days, specs)
+    iso = [d.isoformat() for d in days]
+    universe = list(specs)
+    names = {s: f"股{s[:6]}" for s in universe}
+    kwargs = dict(
+        cal_days=iso,
+        iso_days=iso,
+        window_set=set(days),
+        day_idx={d: i for i, d in enumerate(iso)},
+        universe=universe,
+        series=series,
+        participates=lambda sym, d: bool(series[sym][d]["up"]),
+        names_map=names,
+        stocks_map={s: {"name": names[s]} for s in universe},
+        theme="测试题材",
+        is_leader_tab=False,
+        cycle_window=10,
+        leader_min_boards=3,
+        relay_min_boards=3,
+        oscillation_days=3,
+        down_streak=2,
+        fade_limit_downs=3,
+        divergence_min_breaks=3,
+        divergence_min_downs=3,
+        fade_member_ratio=0.15,
+        divergence_break_ratio=0.5,
+        divergence_down_ratio=0.05,
+    )
+    kwargs.update(overrides)
+    return _run_machine(**kwargs)
+
+
+def _row(res: dict, date_str: str) -> dict:
+    rows = [e for e in res["events"] if e["date"] == date_str]
+    assert len(rows) == 1, f"{date_str} 应只有一条记录, got {len(rows)}"
+    return rows[0]
+
+
+def test_stage_start_first_board_monotonic_and_one_row_per_date():
+    days = _days(date(2026, 12, 1), 10)
+    iso = [d.isoformat() for d in days]
+    specs = {
+        # A: D0 首板 → D3 4板 → D4 断板 (大跌，卡位)
+        "A": {
+            0: {"up": True, "boards": 1, "pct": 0.10},
+            1: {"up": True, "boards": 2, "pct": 0.10},
+            2: {"up": True, "boards": 3, "pct": 0.10},
+            3: {"up": True, "boards": 4, "pct": 0.10},
+            4: {"pct": -0.07},
+        },
+        # B: 断板日 2板候选 → D6 4板确认
+        "B": {
+            3: {"up": True, "boards": 1, "pct": 0.10},
+            4: {"up": True, "boards": 2, "pct": 0.10},
+            5: {"up": True, "boards": 3, "pct": 0.10},
+            6: {"up": True, "boards": 4, "pct": 0.10},
+            7: {"pct": 0.01},
+        },
+        # C: 断板日 1板候选 → 下一断板日 D7 已达 4板 (补位)
+        "C": {
+            4: {"up": True, "boards": 1, "pct": 0.10},
+            5: {"up": True, "boards": 2, "pct": 0.10},
+            6: {"up": True, "boards": 3, "pct": 0.10},
+            7: {"up": True, "boards": 4, "pct": 0.10},
+            8: {"pct": 0.02},
+        },
+    }
+    res = _run(days, specs)
+    # 一日期一条记录
+    dates = [e["date"] for e in res["events"]]
+    assert len(dates) == len(set(dates))
+    # 阶段只能增长
+    stages = [e["stage"] for e in res["events"]]
+    assert all(a <= b for a, b in pairwise(stages))
+    assert stages == [1, 1, 2, 2, 2, 3, 3, 3]
+
+    stages_meta = res["chains"][0]["stages"]
+    assert [(s["stage"], s["leader"], s["start"], s["end"]) for s in stages_meta] == [
+        (1, "A", iso[0], iso[3]),
+        (2, "B", iso[4], iso[6]),
+        (3, "C", iso[7], iso[9]),
+    ]
+
+    # 阶段起点 = 龙头首板日
+    assert _row(res, iso[0])["event"] == "阶段龙头启动"
+    assert _row(res, iso[0])["stage"] == 1
+
+    # 阶段2启动日 = 阶段1龙头断板日, 当日事件为卡位龙启动, 个股只显示新龙头
+    r4 = _row(res, iso[4])
+    assert r4["event"] == "卡位龙启动"
+    assert r4["stage"] == 2
+    assert r4["symbol"] == "B"
+    assert r4["boards"] == "2板"
+    assert any(s["event"] == "龙头断板" and s["symbol"] == "A" for s in r4["sub_events"])
+
+    # 3板不确认, 4板才确认
+    assert _row(res, iso[5])["event"].startswith("震荡第")
+    assert _row(res, iso[5])["stage"] == 2  # 新阶段起点后的震荡归入新阶段
+    r6 = _row(res, iso[6])
+    assert r6["event"] == "候选确认" and r6["symbol"] == "B" and r6["stage"] == 2
+
+    # 阶段3启动日 = 阶段2龙头断板日, 旧龙头未恐慌 → 补位龙启动
+    r7 = _row(res, iso[7])
+    assert r7["event"] == "补位龙启动"
+    assert r7["symbol"] == "C" and r7["stage"] == 3
+    assert r7["boards"] == "4板"
+
+    # 窗口结束仍处于观察期 → 保持进行中, 不误判退潮
+    assert res["chains"][0]["status"] == "进行中"
+    assert stages_meta[-1]["status"] == "进行中"
+
+
+def test_oscillation_timeout_without_new_first_board_fades():
+    days = _days(date(2026, 12, 1), 9)
+    iso = [d.isoformat() for d in days]
+    specs = {
+        # A D0..D2 三连板, D3 断板 (未大跌)
+        "A": {
+            0: {"up": True, "boards": 1, "pct": 0.10},
+            1: {"up": True, "boards": 2, "pct": 0.10},
+            2: {"up": True, "boards": 3, "pct": 0.10},
+            3: {"pct": 0.01},
+        },
+        # X 断板日 2板候选, 次日 3板后断板 → 未越过 3 板不确认
+        "X": {
+            2: {"up": True, "boards": 1, "pct": 0.10},
+            3: {"up": True, "boards": 2, "pct": 0.10},
+            4: {"up": True, "boards": 3, "pct": 0.10},
+        },
+    }
+    res = _run(days, specs)
+    # D4 震荡1日, D5 2日, D6 3日, D7 4日无新首板 → 超过 3 日退潮
+    assert _row(res, iso[4])["event"].startswith("震荡第")
+    assert _row(res, iso[6])["verdict"] == "震荡"
+    r7 = _row(res, iso[7])
+    assert r7["event"] == "震荡超时无接力"
+    assert r7["verdict"] == "退潮"
+    assert res["chains"][0]["status"] == "已退潮"
+    assert res["chains"][0]["stages"][0]["status"] == "退潮"
+    assert res["chains"][0]["stages"][0]["end"] == iso[7]
+
+
+def test_new_first_board_resets_oscillation_timer():
+    days = _days(date(2026, 12, 1), 10)
+    specs = {
+        "A": {
+            0: {"up": True, "boards": 1, "pct": 0.10},
+            1: {"up": True, "boards": 2, "pct": 0.10},
+            2: {"up": True, "boards": 3, "pct": 0.10},
+            3: {"pct": 0.01},
+        },
+        # D4-D6 无新首板 (震荡3日), D7 新首板重置计时 → 不触发退潮
+        "N": {
+            7: {"up": True, "boards": 1, "pct": 0.10},
+        },
+    }
+    res = _run(days, specs)
+    assert res["chains"][0]["status"] == "进行中"
+    assert all(e["verdict"] != "退潮" for e in res["events"])
+
+
+def test_old_leader_consecutive_limit_down_fades():
+    days = _days(date(2026, 12, 1), 7)
+    iso = [d.isoformat() for d in days]
+    specs = {
+        "A": {
+            0: {"up": True, "boards": 1, "pct": 0.10},
+            1: {"up": True, "boards": 2, "pct": 0.10},
+            2: {"up": True, "boards": 3, "pct": 0.10},
+            3: {"pct": -0.05},
+            4: {"down": True, "pct": -0.10},
+            5: {"down": True, "pct": -0.10},
+        },
+        # 每日有新首板, 确保退潮由连续跌停触发而非震荡超时
+        "N5": {4: {"up": True, "boards": 1, "pct": 0.10}},
+        "N6": {5: {"up": True, "boards": 1, "pct": 0.10}},
+    }
+    res = _run(days, specs)
+    assert _row(res, iso[4])["verdict"] == "震荡"
+    r5 = _row(res, iso[5])
+    assert r5["event"] == "旧龙头连续跌停"
+    assert r5["boards"] == "2连跌停"
+    assert r5["verdict"] == "退潮"
+    assert res["chains"][0]["status"] == "已退潮"
+
+
+def test_candidate_reaching_three_boards_is_not_confirmed_until_fourth():
+    days = _days(date(2026, 12, 1), 9)
+    iso = [d.isoformat() for d in days]
+    specs = {
+        "A": {
+            0: {"up": True, "boards": 1, "pct": 0.10},
+            1: {"up": True, "boards": 2, "pct": 0.10},
+            2: {"up": True, "boards": 3, "pct": 0.10},
+            3: {"pct": 0.01},
+        },
+        # B 断板日 2板 → 次日 3板即断板, 不应确认
+        "B": {
+            2: {"up": True, "boards": 1, "pct": 0.10},
+            3: {"up": True, "boards": 2, "pct": 0.10},
+            4: {"up": True, "boards": 3, "pct": 0.10},
+        },
+        # C D4 首板 → D7 4板, D7 确认 (阶段起点回溯到 D4)
+        "C": {
+            4: {"up": True, "boards": 1, "pct": 0.10},
+            5: {"up": True, "boards": 2, "pct": 0.10},
+            6: {"up": True, "boards": 3, "pct": 0.10},
+            7: {"up": True, "boards": 4, "pct": 0.10},
+        },
+    }
+    res = _run(days, specs)
+    # B 3板日不确认; C 首板日成为阶段2起点 (当日为主事件补位龙启动)
+    r4 = _row(res, iso[4])
+    assert r4["event"] == "补位龙启动" and r4["symbol"] == "C" and r4["stage"] == 2
+    assert r4["boards"] == "1板"
+    # C 3板日仍不确认
+    assert _row(res, iso[6])["event"].startswith("震荡第")
+    assert _row(res, iso[6])["verdict"] == "震荡"
+    r7 = _row(res, iso[7])
+    assert r7["event"] == "候选确认" and r7["symbol"] == "C" and r7["stage"] == 2
+    stages = res["chains"][0]["stages"]
+    assert stages[1]["leader"] == "C"
+    assert stages[1]["start"] == iso[4]  # 新龙头首板日 (非断板日, 因非断板日候选)
+    assert stages[0]["end"] == iso[3]
+
+
+def test_stage_numbering_continues_after_fade_and_new_chain():
+    days = _days(date(2026, 12, 1), 12)
+    iso = [d.isoformat() for d in days]
+    specs = {
+        "A": {
+            0: {"up": True, "boards": 1, "pct": 0.10},
+            1: {"up": True, "boards": 2, "pct": 0.10},
+            2: {"up": True, "boards": 3, "pct": 0.10},
+            3: {"pct": 0.01},
+        },
+        # 退潮后新龙头 D8 首板 → D10 3板触发新链, 阶段编号应继续为 2
+        "Z": {
+            8: {"up": True, "boards": 1, "pct": 0.10},
+            9: {"up": True, "boards": 2, "pct": 0.10},
+            10: {"up": True, "boards": 3, "pct": 0.10},
+            11: {"up": True, "boards": 4, "pct": 0.10},
+        },
+    }
+    res = _run(days, specs)
+    assert res["chains"][0]["status"] == "已退潮"
+    assert _row(res, iso[7])["verdict"] == "退潮"
+    second = res["chains"][1]["stages"][0]
+    assert second["stage"] == 2 and second["leader"] == "Z"
+    assert second["start"] == iso[8]
+    stages = [e["stage"] for e in res["events"]]
+    assert all(a <= b for a, b in pairwise(stages))
+
+
+def _write_enriched(root, day: date, rows: list[dict]) -> None:
+    pdir = root / "kline_daily_enriched" / f"date={day.isoformat()}"
+    pdir.mkdir(parents=True, exist_ok=True)
+    pl.DataFrame(
+        {
+            "symbol": [r["symbol"] for r in rows],
+            "close": [r["close"] for r in rows],
+            "consecutive_limit_ups": [r.get("boards", 0) for r in rows],
+            "consecutive_limit_downs": [r.get("down_boards", 0) for r in rows],
+            "amount": [1e8 for _ in rows],
+            "turnover_rate": [0.05 for _ in rows],
+        }
+    ).write_parquet(pdir / "part.parquet")
+
+
+def _write_ext(root, day: date, rows: list[tuple[str, str, str]]) -> None:
+    pdir = root / "ext_data" / "ext_limit_up_concept" / "timeseries" / f"date={day.isoformat()}"
+    pdir.mkdir(parents=True, exist_ok=True)
+    pl.DataFrame(
+        {
+            "symbol": [r[0] for r in rows],
+            "concept": [r[1] for r in rows],
+            "reason": [r[2] for r in rows],
+            "stock_name": [f"名称{r[0][:6]}" for r in rows],
+        }
+    ).write_parquet(pdir / "part.parquet")
+
+
+def _write_instruments(root, names: dict[str, str]) -> None:
+    idir = root / "instruments"
+    idir.mkdir(parents=True, exist_ok=True)
+    pl.DataFrame(
+        {
+            "symbol": list(names),
+            "name": list(names.values()),
+            "total_shares": [1e8 for _ in names],
+            "float_shares": [8e7 for _ in names],
+        }
+    ).write_parquet(idir / "instruments.parquet")
+
+
+def test_concept_appearance_start_and_member_streak_not_truncated(tmp_path):
+    """概念分组从首次出现日开始; 成分股概念标签中途切换仍保留完整连板序列。"""
+    days = _days(date(2026, 12, 1), 8)
+    sym = "002197.SZ"
+    other = "000001.SZ"
+    closes = [10.0, 11.0, 12.1, 13.31, 12.0, 11.5, 11.0, 12.1]
+    boards = [1, 2, 3, 4, 0, 0, 0, 1]
+    for i, d in enumerate(days):
+        _write_enriched(
+            tmp_path,
+            d,
+            [
+                {"symbol": sym, "close": closes[i], "boards": boards[i]},
+                {"symbol": other, "close": 10.0, "boards": 1 if i == 2 else 0},
+            ],
+        )
+    # sym D0..D3 概念为「国产算力」(未映射), 直到最后一日才以映射概念归入量子科技成分
+    for i in range(4):
+        _write_ext(tmp_path, days[i], [(sym, "国产算力", "放量涨停")])
+    # D2 另一只股票直接以「量子科技」涨停 → 概念分组首次出现日为 D2
+    _write_ext(tmp_path, days[2], [(sym, "国产算力", "放量涨停"), (other, "量子科技", "放量涨停")])
+    _write_ext(tmp_path, days[7], [(sym, "AI安全", "放量涨停")])
+    _write_instruments(tmp_path, {sym: "证通电子", other: "量子测试"})
+
+    rules = parse_concept_mappings(
+        f'[{{"from":"AI安全","to":"量子科技",'
+        f'"start_date":"{days[7].isoformat()}","end_date":"{days[7].isoformat()}"}}]'
+    )
+    repo = SimpleNamespace(store=SimpleNamespace(data_dir=tmp_path))
+    res = build_cycle_analysis(
+        repo,
+        tab_key="concept:量子科技",
+        window_days=len(days),
+        recent_days=1,
+        leader_days=3,
+        top_n=10,
+        mappings=rules,
+        excluded_concepts=set(),
+    )
+    assert not res.get("error"), res
+    assert res["analysis_start"] == days[2].isoformat()
+    stages = res["chains"][0]["stages"]
+    assert stages[0]["leader"] == sym
+    # 首次出现前的 D0..D1 不计入阶段起点, 阶段起点截断到首次出现日 D2
+    assert stages[0]["start"] == days[2].isoformat()
+    assert stages[0]["peak_boards"] == 4
+    assert stages[0]["peak_date"] == days[3].isoformat()
+    # 一日期一条记录, 且首次出现日之前不产生事件
+    ev_dates = [e["date"] for e in res["events"]]
+    assert len(ev_dates) == len(set(ev_dates))
+    assert all(d >= days[2].isoformat() for d in ev_dates)
+    assert res["events"][0]["event"] == "阶段龙头启动"
+    assert res["events"][0]["date"] == days[2].isoformat()
+    assert res["events"][0]["boards"] == "3板"

@@ -2154,6 +2154,223 @@ async def concept_leader_ai_analysis_post(request: Request, req: ConceptLeaderAi
     )
 
 
+def _cycle_params_dict(
+    cycle_window: int,
+    leader_min_boards: int,
+    relay_min_boards: int,
+    oscillation_days: int,
+    down_streak: int,
+    fade_limit_downs: int,
+    divergence_min_breaks: int = 3,
+    divergence_min_downs: int = 3,
+    fade_member_ratio: float = 0.15,
+    divergence_break_ratio: float = 0.5,
+    divergence_down_ratio: float = 0.05,
+) -> dict[str, int]:
+    return {
+        "cycle_window": max(1, min(30, cycle_window)),
+        "leader_min_boards": max(1, min(10, leader_min_boards)),
+        "relay_min_boards": max(1, min(10, relay_min_boards)),
+        "oscillation_days": max(1, min(30, oscillation_days)),
+        "down_streak": max(1, min(10, down_streak)),
+        "fade_limit_downs": max(1, min(20, fade_limit_downs)),
+        "divergence_min_breaks": max(1, min(50, divergence_min_breaks)),
+        "divergence_min_downs": max(1, min(20, divergence_min_downs)),
+        "fade_member_ratio": max(0.0, min(1.0, fade_member_ratio)),
+        "divergence_break_ratio": max(0.0, min(1.0, divergence_break_ratio)),
+        "divergence_down_ratio": max(0.0, min(1.0, divergence_down_ratio)),
+    }
+
+
+def _concept_cycle_fingerprint(params: dict[str, Any], cycle: dict[str, int]) -> str:
+    from app.services import concept_cycle
+
+    return concept_cycle.params_fingerprint(
+        params["tab_key"],
+        params["window_days"],
+        params["recent_days"],
+        params["leader_days"],
+        params["top_n"],
+        params["mappings"],
+        params["excluded_concepts"],
+        cycle,
+    )
+
+
+@router.get("/concept-leader/cycle")
+def concept_leader_cycle_get(
+    request: Request,
+    tab_key: str = Query(..., min_length=1, description="当前 tab key, 如 leader / concept:xxx"),
+    window_days: int = Query(30, ge=1, le=250),
+    recent_days: int = Query(3, ge=1, le=60),
+    leader_days: int = Query(5, ge=1, le=60),
+    top_n: int = Query(10, ge=1, le=50),
+    mappings: str | None = Query(None),
+    exclude_concepts: str | None = Query(None),
+    cycle_window: int = Query(10, ge=1, le=30),
+    leader_min_boards: int = Query(3, ge=1, le=10),
+    relay_min_boards: int = Query(3, ge=1, le=10),
+    oscillation_days: int = Query(3, ge=1, le=30),
+    down_streak: int = Query(2, ge=1, le=10),
+    fade_limit_downs: int = Query(3, ge=1, le=20),
+    divergence_min_breaks: int = Query(3, ge=1, le=50),
+    divergence_min_downs: int = Query(3, ge=1, le=20),
+    fade_member_ratio: float = Query(0.15, ge=0.0, le=1.0),
+    divergence_break_ratio: float = Query(0.5, ge=0.0, le=1.0),
+    divergence_down_ratio: float = Query(0.05, ge=0.0, le=1.0),
+):
+    """读取本地缓存的题材接力周期分析; 无缓存返回 found=false。
+
+    确定性规则引擎 (无 AI), 结果按 (tab_key + 参数指纹) 缓存;
+    window_end 为统计窗口结束日基线, 是否过期由前端对比当前 as_of 判断。
+    """
+    from app.services import concept_cycle
+
+    params = _concept_leader_params(
+        tab_key=tab_key,
+        window_days=window_days,
+        recent_days=recent_days,
+        leader_days=leader_days,
+        top_n=top_n,
+        mappings=mappings,
+        exclude_concepts=exclude_concepts,
+    )
+    cycle = _cycle_params_dict(
+        cycle_window, leader_min_boards, relay_min_boards, oscillation_days,
+        down_streak, fade_limit_downs, divergence_min_breaks,
+        divergence_min_downs, fade_member_ratio, divergence_break_ratio,
+        divergence_down_ratio,
+    )
+    fp = _concept_cycle_fingerprint(params, cycle)
+    record = concept_cycle.load_cycle(request.app.state.repo.store.data_dir, fp)
+    if record is None:
+        return {"found": False, "fingerprint": fp}
+    return {"found": True, "fingerprint": fp, **record}
+
+
+class ConceptLeaderCycleRequest(BaseModel):
+    """题材接力周期分析请求: 与 concept-leader 查询同一套统计参数 + 周期参数。"""
+
+    tab_key: str
+    window_days: int = 30
+    recent_days: int = 3
+    leader_days: int = 5
+    top_n: int = 10
+    mappings: list[dict[str, Any]] | None = None
+    exclude_concepts: list[str] | None = None
+    cycle_window: int = 10
+    leader_min_boards: int = 3
+    relay_min_boards: int = 3
+    oscillation_days: int = 3
+    down_streak: int = 2
+    fade_limit_downs: int = 3
+    divergence_min_breaks: int = 3
+    divergence_min_downs: int = 3
+    fade_member_ratio: float = 0.15
+    divergence_break_ratio: float = 0.5
+    divergence_down_ratio: float = 0.05
+
+
+@router.post("/concept-leader/cycle")
+def concept_leader_cycle_post(request: Request, req: ConceptLeaderCycleRequest):
+    """题材接力周期分析 — 纯本地规则计算 (无 AI), 同步返回 JSON 并落盘缓存。
+
+    计算量与窗口/成分股规模相关 (秒级), 故不走流式。
+    """
+    import json as _json
+
+    from app.services import concept_cycle
+    from app.services.concept_leader import (
+        parse_concept_mappings,
+        parse_excluded_concepts,
+    )
+
+    if not req.tab_key or not req.tab_key.strip():
+        raise HTTPException(status_code=400, detail="tab_key 不能为空")
+    window_days = max(1, min(250, req.window_days))
+    recent_days = max(1, min(60, req.recent_days))
+    leader_days = max(1, min(60, req.leader_days))
+    top_n = max(1, min(50, req.top_n))
+    cycle = _cycle_params_dict(
+        req.cycle_window, req.leader_min_boards, req.relay_min_boards,
+        req.oscillation_days, req.down_streak, req.fade_limit_downs,
+        req.divergence_min_breaks, req.divergence_min_downs,
+        req.fade_member_ratio, req.divergence_break_ratio,
+        req.divergence_down_ratio,
+    )
+
+    try:
+        mappings = parse_concept_mappings(
+            _json.dumps(req.mappings, ensure_ascii=False) if req.mappings else None
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    try:
+        excluded = parse_excluded_concepts(
+            _json.dumps(req.exclude_concepts, ensure_ascii=False)
+            if req.exclude_concepts
+            else None
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    repo = request.app.state.repo
+    analysis = concept_cycle.build_cycle_analysis(
+        repo,
+        tab_key=req.tab_key.strip(),
+        window_days=window_days,
+        recent_days=recent_days,
+        leader_days=leader_days,
+        top_n=top_n,
+        mappings=mappings,
+        excluded_concepts=excluded,
+        **cycle,
+    )
+    if analysis.get("error"):
+        raise HTTPException(status_code=404, detail=analysis["error"])
+
+    data_dir = repo.store.data_dir
+    params = {
+        "tab_key": req.tab_key.strip(),
+        "window_days": window_days,
+        "recent_days": recent_days,
+        "leader_days": leader_days,
+        "top_n": top_n,
+        "mappings": mappings,
+        "excluded_concepts": excluded,
+    }
+    fp = _concept_cycle_fingerprint(params, cycle)
+    record = {
+        "version": 1,
+        "fingerprint": fp,
+        "tab_key": req.tab_key.strip(),
+        "theme": analysis.get("theme"),
+        "window_end": analysis.get("as_of"),
+        "window_start": analysis.get("window_start"),
+        "generated_at": analysis.get("updated_at"),
+        "params": {
+            "window_days": window_days,
+            "recent_days": recent_days,
+            "leader_days": leader_days,
+            "top_n": top_n,
+            "mappings": [
+                {
+                    "from": r.from_name,
+                    "to": r.to_name,
+                    "start_date": r.start_date.isoformat() if r.start_date else None,
+                    "end_date": r.end_date.isoformat() if r.end_date else None,
+                }
+                for r in mappings
+            ],
+            "excluded": sorted(excluded),
+            "cycle": cycle,
+        },
+        **{k: v for k, v in analysis.items() if k not in ("params",)},
+    }
+    concept_cycle.save_cycle(data_dir, fp, record)
+    return {"found": True, "fingerprint": fp, **record}
+
+
 @router.get("/stock-concepts")
 def stock_concepts(
     request: Request,

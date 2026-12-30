@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { ArrowDown, ArrowUp, ArrowUpDown, Crown, Flame, Plus, RefreshCw, Settings2, Sparkles, X } from 'lucide-react'
+import { ArrowDown, ArrowUp, ArrowUpDown, Crown, Flame, Plus, RefreshCw, Repeat, Settings2, Sparkles, X } from 'lucide-react'
 import { PageHeader } from '@/components/PageHeader'
 import { EmptyState } from '@/components/EmptyState'
 import { ErrorState } from '@/components/ErrorState'
@@ -22,6 +22,7 @@ import { priceColorClass } from '@/lib/format'
 import { cn } from '@/lib/cn'
 import { toNavItems, type NavItem } from '@/lib/listNav'
 import { AiAnalysisDialog } from './AiAnalysisDialog'
+import { CycleDialog } from './CycleDialog'
 import {
   BOARD_FILTER_TABS,
   DEFAULT_BOARD_FILTER_KEYS,
@@ -624,6 +625,7 @@ function LeaderTable({
   onStockClick,
   activeSymbol,
   onAiAnalyze,
+  onCycleAnalyze,
 }: {
   tab: ConceptLeaderTab | undefined
   stocks: Record<string, ConceptLeaderStock>
@@ -635,6 +637,7 @@ function LeaderTable({
   onStockClick: (symbol: string, name?: string, navList?: NavItem[]) => void
   activeSymbol: string | null
   onAiAnalyze: (tab: ConceptLeaderTab) => void
+  onCycleAnalyze: (tab: ConceptLeaderTab) => void
 }) {
   const [sortSpecs, setSortSpecs] = useState<SortSpec[]>([])
   const [filterDay, setFilterDay] = useState<string | null>(null)
@@ -700,14 +703,23 @@ function LeaderTable({
           </span>
         )}
         <div className="ml-auto flex flex-wrap items-center gap-2">
+          {/*<button*/}
+          {/*  onClick={() => onAiAnalyze(tab)}*/}
+          {/*  disabled={allRows.length === 0}*/}
+          {/*  title="按情绪周期分阶段分析本分组的龙头/跟风/后排梯队 (结果缓存在本地)"*/}
+          {/*  className="inline-flex items-center gap-1 rounded-md border border-accent/30 bg-accent/10 px-2 py-1 text-[11px] text-accent transition-colors hover:bg-accent/20 disabled:cursor-not-allowed disabled:opacity-50"*/}
+          {/*>*/}
+          {/*  <Sparkles className="h-3 w-3" />*/}
+          {/*  AI分析*/}
+          {/*</button>*/}
           <button
-            onClick={() => onAiAnalyze(tab)}
+            onClick={() => onCycleAnalyze(tab)}
             disabled={allRows.length === 0}
-            title="按情绪周期分阶段分析本分组的龙头/跟风/后排梯队 (结果缓存在本地)"
-            className="inline-flex items-center gap-1 rounded-md border border-accent/30 bg-accent/10 px-2 py-1 text-[11px] text-accent transition-colors hover:bg-accent/20 disabled:cursor-not-allowed disabled:opacity-50"
+            title="题材龙头接力周期: 阶段划分/震荡观察/接力确认/退潮 (纯本地规则, 结果缓存在本地)"
+            className="inline-flex items-center gap-1 rounded-md border border-border bg-elevated/60 px-2 py-1 text-[11px] text-foreground transition-colors hover:bg-elevated disabled:cursor-not-allowed disabled:opacity-50"
           >
-            <Sparkles className="h-3 w-3" />
-            AI分析
+            <Repeat className="h-3 w-3" />
+            情绪周期
           </button>
           {filterDay && (
             <div className="flex items-center gap-1 rounded-md bg-amber-400/15 px-2 py-0.5 text-[11px] text-amber-400">
@@ -890,6 +902,7 @@ export function ConceptLeader() {
   const [previewNavList, setPreviewNavList] = useState<NavItem[]>([])
   const [boardKeys, setBoardKeys] = useState<Set<BoardFilterKey>>(loadBoardFilters)
   const [aiTab, setAiTab] = useState<ConceptLeaderTab | null>(null)
+  const [cycleTab, setCycleTab] = useState<ConceptLeaderTab | null>(null)
 
   const toggleBoard = useCallback((key: BoardFilterKey) => {
     setBoardKeys(prev => {
@@ -1089,6 +1102,7 @@ export function ConceptLeader() {
                 onStockClick={handleStockClick}
                 activeSymbol={previewSymbol}
                 onAiAnalyze={setAiTab}
+                onCycleAnalyze={setCycleTab}
               />
             </>
           )}
@@ -1114,6 +1128,16 @@ export function ConceptLeader() {
           params={aiParams}
           asOf={data.as_of}
           onClose={() => setAiTab(null)}
+        />
+      )}
+
+      {cycleTab && data?.as_of && (
+        <CycleDialog
+          key={cycleTab.key}
+          tab={cycleTab}
+          params={aiParams}
+          asOf={data.as_of}
+          onClose={() => setCycleTab(null)}
         />
       )}
 
