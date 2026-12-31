@@ -113,6 +113,8 @@ export const storage = {
   stockDailyShowGaps: kv<boolean>('stock_daily_show_gaps'),
   /** 个股 K 线涨停概念显示状态（默认关闭） */
   stockDailyShowConcepts: kv<boolean>('stock_daily_show_concepts'),
+  /** 个股 K 线所属涨停概念情绪周期蒙板显示状态（默认关闭） */
+  stockDailyShowCycles: kv<boolean>('stock_daily_show_cycles'),
   /** 个股详情副图的未回补跳空缺口显示状态 */
   stockPreviewSideShowGaps: kv<boolean>('stock_preview_side_show_gaps'),
 

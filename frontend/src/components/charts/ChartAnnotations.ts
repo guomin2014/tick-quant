@@ -421,13 +421,25 @@ export class ChartAnnotations implements ISeriesPrimitive<Time> {
         }
         if (row.length) flush()
       }
+      const placedRangeLabels: { left: number; right: number }[] = []
       for (const range of this.data.ranges ?? []) {
         if (!this.data.dates.length || range.start > this.data.dates.at(-1)! || range.end < this.data.dates[0]) continue
         const x1 = coordinate(range.start), x2 = coordinate(range.end, true)
         if (x1 == null || x2 == null || x2 < x1) continue
         ctx.fillStyle = range.color ?? 'rgba(59,130,246,0.08)'
         ctx.fillRect(x1, 0, Math.max(1, x2 - x1), height)
-        if (range.label) { ctx.fillStyle = this.data.textColor ?? '#A1A1AA'; ctx.fillText(range.label, Math.max(x1 + 5, 5), 15) }
+        if (range.label) {
+          const labelX = Math.max(x1 + 5, 5)
+          const textWidth = ctx.measureText(range.label).width
+          const labelRight = labelX + textWidth
+          // 阶段区间过窄时不画文字，避免相邻阶段标签重叠；颜色蒙板仍然保留。
+          const fitsRange = labelX >= 0 && labelRight <= Math.min(width, x2) - 4
+          if (fitsRange && placedRangeLabels.every(label => labelRight + 6 <= label.left || labelX >= label.right + 6)) {
+            ctx.fillStyle = this.data.textColor ?? '#A1A1AA'
+            ctx.fillText(range.label, labelX, 15)
+            placedRangeLabels.push({ left: labelX, right: labelRight })
+          }
+        }
       }
       const placedZoneYs: number[] = []
       const minLabelY = Math.max(12, headerBottom + 10)

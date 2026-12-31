@@ -11,6 +11,7 @@ import type { ChartMarker, ChartPriceLine, ChartRange, ChartRenderer, DailyMarke
 import { DEFAULT_VOLUME_COMPARE, normalizeVolumeCompare, OVERLAY_INDICATORS, SUB_CHART_META } from '@/lib/chart-indicators'
 import { CHART_LAYOUT, dailyChartHeight } from '@/lib/chart-layout'
 import { dailyCandleEvent, EVENT_COLORS } from '@/lib/daily-candle-events'
+import { buildStockCycleRanges } from '@/lib/stock-cycle-masks'
 
 const EChartsCandlestick = lazy(() => import('./EChartsCandlestick').then(m => ({ default: m.EChartsCandlestick })))
 const LightweightDaily = lazy(() => import('./charts/LightweightDaily').then(m => ({ default: m.LightweightDaily })))
@@ -208,6 +209,8 @@ export function StockDailyKChart({
   const [showGaps, setShowGaps] = useState(() => gapPreference.get(false) === true)
   // 涨停概念开关（默认关闭，开启后持久化；切股/切周期保持）
   const [showConceptLabels, setShowConceptLabels] = useState(() => storage.stockDailyShowConcepts.get(false) === true)
+  // 所属涨停概念的情绪周期蒙板开关（默认关闭，开启后持久化；切股/切周期保持）
+  const [showCycleLabels, setShowCycleLabels] = useState(() => storage.stockDailyShowCycles.get(false) === true)
   const [volumeCompare, setVolumeCompare] = useState<VolumeCompareConfig>(() =>
     normalizeVolumeCompare(storage.stockVolumeCompare.get(DEFAULT_VOLUME_COMPARE)),
   )
@@ -215,6 +218,7 @@ export function StockDailyKChart({
   const isNativeDaily = !period || (period.unit === 'day' && period.multiplier === 1)
   const isMinutePeriod = period?.family === 'minute'
   const conceptsEnabled = showConcepts && showConceptLabels && renderer === 'lightweight' && isNativeDaily
+  const cyclesEnabled = showConcepts && showCycleLabels && renderer === 'lightweight' && isNativeDaily
 
   // 查询配置统一来自 klineDailyQueryOptions, 与 StockPanel 信息条/邻近预取共享同一 cache key (只发一次请求)
   const kline = useQuery({
@@ -239,6 +243,17 @@ export function StockDailyKChart({
     }
     return Object.keys(map).length > 0 ? map : undefined
   }, [conceptsEnabled, conceptsQuery.data])
+  const cyclesQuery = useQuery({
+    queryKey: QK.stockConceptCycles(symbol, dateRange.start, dateRange.end),
+    queryFn: () => api.stockConceptCycles(symbol, dateRange.start, dateRange.end),
+    enabled: cyclesEnabled && !!symbol,
+    staleTime: 5 * 60_000,
+  })
+  const cycleRanges = useMemo(() => {
+    if (!cyclesEnabled) return undefined
+    const built = buildStockCycleRanges(cyclesQuery.data)
+    return built.length > 0 ? built : undefined
+  }, [cyclesEnabled, cyclesQuery.data])
 
   const rawRows: ResampledDailyRow[] = externalRows ?? kline.data?.rows ?? []
   const rows = useMemo(() => toOHLC(rawRows), [rawRows])
@@ -285,6 +300,14 @@ export function StockDailyKChart({
     setShowConceptLabels(prev => {
       const next = !prev
       storage.stockDailyShowConcepts.set(next)
+      return next
+    })
+  }, [])
+
+  const toggleCycles = useCallback(() => {
+    setShowCycleLabels(prev => {
+      const next = !prev
+      storage.stockDailyShowCycles.set(next)
       return next
     })
   }, [])
@@ -381,6 +404,15 @@ export function StockDailyKChart({
                 onClick={toggleConcepts}
               />
             )}
+            {showConcepts && renderer === 'lightweight' && isNativeDaily && (
+              <ChartPill
+                active={showCycleLabels}
+                label="周期"
+                activeClass="text-violet-400 bg-violet-400/12"
+                title={showCycleLabels ? '隐藏涨停概念周期蒙板（已开启，切股自动保持）' : '显示涨停概念周期蒙板（开启后切股自动保持）'}
+                onClick={toggleCycles}
+              />
+            )}
             {showMarkerToggle && showLimitMarkers && isNativeDaily && (
               <div className="flex items-center gap-1">
                 <ChartPill
@@ -466,7 +498,7 @@ export function StockDailyKChart({
           height={chartHeight - (renderer === 'lightweight' ? CHART_LAYOUT.toolbar : 22)}
           showInfoBar={showInfoBar}
           markerStyle={renderer === 'lightweight' ? markerStyle : undefined}
-          {...(renderer === 'lightweight' ? { showGaps, conceptsByDate } : {})}
+          {...(renderer === 'lightweight' ? { showGaps, conceptsByDate, cycleRanges } : {})}
           stockInfo={stockInfo}
           assetType={assetType}
           symbol={symbol}

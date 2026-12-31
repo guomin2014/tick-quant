@@ -17,12 +17,23 @@ const fixture = vi.hoisted(() => ({
     { date: '2026-11-03', concepts: ['AI安全/AI应用', '算力'] },
     { date: '2026-11-05', concepts: ['网络安全'] },
   ] as { date: string; concepts: string[] }[],
+  cycles: {
+    symbol: '605365.SH',
+    items: [{
+      concept: '机器人',
+      stages: [
+        { chain: 1, stage: 1, name: '', leader: '002148.SZ', leader_name: '北纬科技', start: '2026-11-03', end: '2026-11-04' },
+        { chain: 1, stage: 2, name: '主升', leader: '605365.SH', leader_name: '测试股份', start: '2026-11-05', end: '2026-11-06' },
+      ],
+    }],
+  },
 }))
 const queryCalls = vi.hoisted(() => [] as any[])
 vi.mock('@tanstack/react-query', () => ({
   useQuery: (options: any) => {
     queryCalls.push(options)
-    return { data: fixture, isLoading: false, isError: false }
+    const data = options.queryKey?.[0] === 'stock-concept-cycles' ? fixture.cycles : fixture
+    return { data, isLoading: false, isError: false }
   },
 }))
 vi.mock('@/lib/kline', async importOriginal => ({
@@ -124,6 +135,59 @@ it('在缺口与异动之间提供概念开关，默认关闭，开启后才查�
   // 默认不传 showConcepts 时也不显示概念入口
   await render()
   expect([...host.querySelectorAll('button')].map(button => button.textContent)).not.toContain('概念')
+})
+
+it('在概念与异动之间提供周期开关，默认关闭，开启后请求并传递涨停概念周期蒙板', async () => {
+  await render({ showConcepts: true })
+  const buttons = [...host.querySelectorAll('button')]
+  const labels = buttons.map(button => button.textContent)
+  expect(labels.indexOf('概念')).toBeGreaterThan(labels.indexOf('缺口'))
+  expect(labels.indexOf('周期')).toBeGreaterThan(labels.indexOf('概念'))
+  expect(labels.indexOf('周期')).toBeLessThan(labels.indexOf('异动'))
+  const cycleButton = buttons.find(button => button.textContent === '周期')!
+  expect(cycleButton.getAttribute('aria-pressed')).toBe('false')
+  expect(props().cycleRanges).toBeUndefined()
+  expect(queryCalls.some(call => call.queryKey?.[0] === 'stock-concept-cycles' && call.enabled === true)).toBe(false)
+
+  await act(async () => cycleButton.click())
+  expect(cycleButton.getAttribute('aria-pressed')).toBe('true')
+  expect(JSON.parse(localStorage.getItem('stock_daily_show_cycles')!)).toBe(true)
+  const cycleQuery = queryCalls.filter(call => call.queryKey?.[0] === 'stock-concept-cycles').at(-1)!
+  expect(cycleQuery.enabled).toBe(true)
+  expect(cycleQuery.queryKey).toEqual(['stock-concept-cycles', '605365.SH', expect.any(String), expect.any(String)])
+  expect(props().cycleRanges).toEqual([
+    expect.objectContaining({ start: '2026-11-03', end: '2026-11-04', label: '一' }),
+    expect.objectContaining({ start: '2026-11-05', end: '2026-11-06', label: '二' }),
+  ])
+  const colors = props().cycleRanges.map((range: { color: string }) => range.color)
+  expect(new Set(colors).size).toBe(2)
+
+  // 卸载重开并切换股票后，周期开关与蒙板仍保持
+  await act(async () => root.unmount())
+  root = createRoot(host)
+  queryCalls.length = 0
+  await render({ showConcepts: true, symbol: '000001.SZ' })
+  const persisted = [...host.querySelectorAll('button')].find(button => button.textContent === '周期')!
+  expect(persisted.getAttribute('aria-pressed')).toBe('true')
+  expect(props().cycleRanges).toHaveLength(2)
+
+  // 周K、分钟周期与 ECharts 渲染器不提供周期入口，也不请求周期数据
+  queryCalls.length = 0
+  await render({
+    showConcepts: true,
+    period: { id: 'weekly', label: '周', family: 'daily_plus', unit: 'week', multiplier: 1, tdxPeriodCode: 6, requiresMinuteCap: false, builtin: true },
+  })
+  expect([...host.querySelectorAll('button')].map(button => button.textContent)).not.toContain('周期')
+  expect(queryCalls.some(call => call.queryKey?.[0] === 'stock-concept-cycles' && call.enabled === true)).toBe(false)
+
+  queryCalls.length = 0
+  await render({ showConcepts: true, renderer: 'echarts' })
+  expect([...host.querySelectorAll('button')].map(button => button.textContent)).not.toContain('周期')
+  expect(queryCalls.some(call => call.queryKey?.[0] === 'stock-concept-cycles' && call.enabled === true)).toBe(false)
+
+  // 默认不传 showConcepts 时不显示周期入口
+  await render()
+  expect([...host.querySelectorAll('button')].map(button => button.textContent)).not.toContain('周期')
 })
 
 it('identifies limit events from existing signals, prioritizing a limit-down close over a broken limit-up', async () => {

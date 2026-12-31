@@ -3,6 +3,7 @@
 覆盖: 日期范围内每个涨停概念日返回、概念去重保序、范围边界过滤、
 无数据/缺失目录降级、查询参数校验。
 """
+import json
 from datetime import date
 from types import SimpleNamespace
 
@@ -110,3 +111,135 @@ def test_stock_concepts_api_validation_and_response(tmp_path):
         resp = client.get("/api/screener/stock-concepts", params={"symbol": "600000.SH"})
         assert resp.status_code == 200
         assert resp.json() == {"symbol": "600000.SH", "items": []}
+
+def _write_cycle(root, fingerprint: str, record: dict) -> None:
+    cdir = root / "concept_leader_cycle"
+    cdir.mkdir(parents=True, exist_ok=True)
+    payload = {"fingerprint": fingerprint, **record}
+    (cdir / f"{fingerprint}.json").write_text(
+        json.dumps(payload, ensure_ascii=False), encoding="utf-8",
+    )
+
+
+def _cycle_record(
+    tab_key: str,
+    *,
+    as_of: str,
+    generated_at: str,
+    stages: list[dict],
+) -> dict:
+    return {
+        "tab_key": tab_key,
+        "theme": tab_key.split(":", 1)[-1],
+        "as_of": as_of,
+        "generated_at": generated_at,
+        "window_start": "2026-11-13",
+        "window_end": "2026-12-31",
+        "chains": [{"chain": 1, "status": "进行中", "stages": stages}],
+    }
+
+
+def test_concept_cycles_in_range_matches_stock_concept_and_picks_latest_cache(tmp_path):
+    _write_ext(tmp_path, date(2026, 12, 9), [
+        ("603370.SH", "机器人"),
+        ("000001.SZ", "算力"),
+    ])
+    old_stage = {
+        "chain": 1, "stage": 1, "leader": "002148.SZ", "start": "2026-11-13",
+        "end": "2026-11-19", "peak_boards": 4, "members": [{"symbol": "002148.SZ", "name": "北纬科技"}],
+    }
+    new_stages = [
+        {
+            "chain": 1, "stage": 1, "leader": "002148.SZ", "start": "2026-11-13",
+            "end": "2026-11-19", "peak_boards": 4,
+            "members": [{"symbol": "002148.SZ", "name": "北纬科技"}],
+        },
+        {
+            "chain": 1, "stage": 2, "name": "主升", "leader": "603370.SH",
+            "start": "2026-12-09", "end": "2026-12-16", "peak_boards": 5,
+            "members": [{"symbol": "603370.SH", "name": "华新精科"}],
+        },
+    ]
+    _write_cycle(tmp_path, "old", _cycle_record(
+        "concept:机器人", as_of="2026-12-31", generated_at="2026-12-31T12:00:00+00:00",
+        stages=[old_stage],
+    ))
+    _write_cycle(tmp_path, "new", _cycle_record(
+        "concept:机器人", as_of="2026-12-31", generated_at="2026-12-31T13:00:00+00:00",
+        stages=new_stages,
+    ))
+    _write_cycle(tmp_path, "other", _cycle_record(
+        "concept:量子科技", as_of="2026-12-31", generated_at="2026-12-31T14:00:00+00:00",
+        stages=new_stages,
+    ))
+
+    svc = StockConceptService(tmp_path)
+    result = svc.concept_cycles_in_range(
+        "603370.SH", start=date(2026, 11, 13), end=date(2026, 12, 31),
+    )
+    assert result["symbol"] == "603370.SH"
+    assert len(result["items"]) == 1
+    item = result["items"][0]
+    assert item["concept"] == "机器人"
+    assert item["theme"] == "机器人"
+    assert item["window_start"] == "2026-11-13"
+    assert item["window_end"] == "2026-12-31"
+    assert item["generated_at"] == "2026-12-31T13:00:00+00:00"
+    assert [stage["start"] for stage in item["stages"]] == ["2026-11-13", "2026-12-09"]
+    assert [stage["leader_name"] for stage in item["stages"]] == ["北纬科技", "华新精科"]
+    assert item["stages"][1]["name"] == "主升"
+
+
+def test_concept_cycles_in_range_returns_empty_without_cycle_cache(tmp_path):
+    _write_ext(tmp_path, date(2026, 12, 9), [("603370.SH", "机器人")])
+    svc = StockConceptService(tmp_path)
+    assert svc.concept_cycles_in_range("603370.SH") == {"symbol": "603370.SH", "items": []}
+    assert svc.concept_cycles_in_range("") == {"symbol": "", "items": []}
+
+
+def test_stock_concept_cycles_api_validation_and_response(tmp_path):
+    _write_ext(tmp_path, date(2026, 12, 9), [("603370.SH", "机器人")])
+    _write_cycle(tmp_path, "robot", _cycle_record(
+        "concept:机器人", as_of="2026-12-31", generated_at="2026-12-31T13:00:00+00:00",
+        stages=[{
+            "chain": 1, "stage": 1, "leader": "603370.SH",
+            "start": "2026-11-13", "end": "2026-11-19", "peak_boards": 4,
+            "members": [{"symbol": "603370.SH", "name": "华新精科"}],
+        }],
+    ))
+    app = FastAPI()
+    app.include_router(router)
+    app.state.repo = SimpleNamespace(store=SimpleNamespace(data_dir=tmp_path))
+    with TestClient(app) as client:
+        ok = client.get(
+            "/api/screener/stock-concept-cycles",
+            params={"symbol": "603370.SH", "start": "2026-11-13", "end": "2026-12-31"},
+        )
+        assert ok.status_code == 200, ok.text
+        payload = ok.json()
+        assert payload["symbol"] == "603370.SH"
+        assert len(payload["items"]) == 1
+        item = payload["items"][0]
+        assert item["concept"] == "机器人"
+        assert item["fingerprint"] == "robot"
+        assert item["stages"][0] == {
+            "chain": 1,
+            "stage": 1,
+            "name": "",
+            "leader": "603370.SH",
+            "leader_name": "华新精科",
+            "start": "2026-11-13",
+            "end": "2026-11-19",
+            "peak_boards": 4,
+            "peak_date": None,
+            "status": None,
+            "end_kind": None,
+        }
+        assert client.get("/api/screener/stock-concept-cycles").status_code == 422
+        assert client.get(
+            "/api/screener/stock-concept-cycles", params={"symbol": "   "},
+        ).status_code == 400
+        assert client.get(
+            "/api/screener/stock-concept-cycles",
+            params={"symbol": "603370.SH", "start": "2026-12-31", "end": "2026-11-13"},
+        ).status_code == 400

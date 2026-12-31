@@ -59,7 +59,7 @@ _LOOKBACK_EXTRA = 20  # 窗口前多读的交易日, 用于识别涨停序列起
 _MAX_UNIVERSE = 400   # 单 tab 成分股上限 (防超大概念拖慢装配)
 _CACHE_DIR = "concept_leader_cycle"
 OSC_CLIMAX_MIN_UPS = 7      # osc 候选首板/2板日高潮判定: 题材涨停个股数下限(含)
-OSC_CLIMAX_MIN_BOARDS = 3   # osc 候选需连板数大于等于 3 板才看高潮信号
+OSC_CLIMAX_MIN_BOARDS = 4   # osc 候选需连板达到 4 板 (超过 3 板) 才看高潮信号
 
 
 # ================================================================
@@ -101,7 +101,7 @@ def params_fingerprint(
 ) -> str:
     payload = {
         # 状态机口径版本: 规则变更时递增, 使旧缓存自动失效
-        "logic_version": 16,
+        "logic_version": 17,
         "tab_key": tab_key,
         "window_days": window_days,
         "recent_days": recent_days,
@@ -694,6 +694,8 @@ def build_cycle_analysis(
     ice_point_downs: int = 5,
     climax_ratio: float = 0.5,
     climax_min_ups: int = 5,
+    climax_ups: int = 7,
+    extreme_ups: int = 15,
     yizi_min: int = 3,
     fade_neg_days: int = 2,
     fade_neg_pct: float = -0.05,
@@ -885,6 +887,8 @@ def build_cycle_analysis(
         ice_point_downs=ice_point_downs,
         climax_ratio=climax_ratio,
         climax_min_ups=climax_min_ups,
+        climax_ups=climax_ups,
+        extreme_ups=extreme_ups,
         yizi_min=yizi_min,
         fade_neg_days=fade_neg_days,
         fade_neg_pct=fade_neg_pct,
@@ -921,6 +925,8 @@ def build_cycle_analysis(
             "follow_days": follow_days,
             "ice_point_downs": ice_point_downs,
             "climax_ratio": climax_ratio,
+            "climax_ups": climax_ups,
+            "extreme_ups": extreme_ups,
             "yizi_min": yizi_min,
             "fade_neg_days": fade_neg_days,
         },
@@ -1015,6 +1021,8 @@ def _run_machine(
     ice_point_downs: int = 5,
     climax_ratio: float = 0.5,
     climax_min_ups: int = 5,
+    climax_ups: int = 7,
+    extreme_ups: int = 15,
     yizi_min: int = 3,
     fade_neg_days: int = 2,
     fade_neg_pct: float = -0.05,
@@ -1923,6 +1931,8 @@ def _run_machine(
         ice_point_downs=ice_point_downs,
         climax_ratio=climax_ratio,
         climax_min_ups=climax_min_ups,
+        climax_ups=climax_ups,
+        extreme_ups=extreme_ups,
         yizi_min=yizi_min,
     )
 
@@ -2016,12 +2026,15 @@ def _daily_sentiment(
     ice_point_downs: int,
     climax_ratio: float,
     climax_min_ups: int,
+    climax_ups: int,
+    extreme_ups: int,
     yizi_min: int,
 ) -> list[dict[str, Any]]:
     """每个阶段区间内每个交易日的情绪标签 + 涨停/跌停数。
 
-    标签优先级: 启动 → 冰点 → 分歧 → 极致 → 高潮 → 修复 → 发酵 → 分化。
-    高潮先于修复: 冰点/分歧次日若涨停数已达阶段高位, 应判高潮而非修复。
+    标签优先级: 极致/高潮 (涨停家数绝对阈值) → 启动 → 冰点 → 分歧
+    → 一字极致 → 相对高潮 → 修复 → 发酵 → 分化。
+    涨停家数达到极致/高潮阈值时优先级最高, 即使龙头断板或当日跌停。
     """
     out: list[dict[str, Any]] = []
     for ch in chains:
@@ -2073,7 +2086,11 @@ def _daily_sentiment(
                     and bool((series.get(ls, {}).get(d) or {}).get("down"))
                     for ls in chain_leaders
                 )
-                if d == st["start"]:
+                if ups >= extreme_ups:
+                    label = "极致"
+                elif ups >= climax_ups:
+                    label = "高潮"
+                elif d == st["start"]:
                     label = "启动"
                 elif (
                     downs >= ice_point_downs

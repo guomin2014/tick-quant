@@ -175,6 +175,16 @@ it('bounds price lines and range backgrounds by trading dates, ignoring expired 
   expect(ctx.lineTo).toHaveBeenCalledExactlyOnceWith(50, 100)
 })
 
+it('skips range labels that do not fit inside their mask and avoids overlapping labels', () => {
+  const { ctx, draw, painted } = setup({ dates, ranges: [
+    { start: dates[0], end: dates[0], label: '阶段一' },
+    { start: dates[1], end: dates[2], label: '阶段二' },
+  ] })
+  draw()
+  expect(ctx.fillRect).toHaveBeenCalledTimes(2)
+  expect(painted.map(item => item.text)).toEqual(['阶段二'])
+})
+
 it('covers a full candle for same-day holding periods and fill-price lines', () => {
   const { ctx, draw } = setup({ dates,
     ranges: [{ start: dates[1], end: dates[1] }],

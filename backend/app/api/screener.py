@@ -2201,6 +2201,8 @@ def _cycle_params_dict(
     follow_days: int = 5,
     ice_point_downs: int = 5,
     climax_ratio: float = 0.5,
+    climax_ups: int = 7,
+    extreme_ups: int = 15,
     yizi_min: int = 3,
     fade_neg_days: int = 2,
 ) -> dict[str, Any]:
@@ -2223,6 +2225,8 @@ def _cycle_params_dict(
         "follow_days": max(1, min(15, follow_days)),
         "ice_point_downs": max(1, min(30, ice_point_downs)),
         "climax_ratio": max(0.1, min(1.0, climax_ratio)),
+        "climax_ups": max(1, min(500, climax_ups)),
+        "extreme_ups": max(2, min(500, extreme_ups)),
         "yizi_min": max(1, min(10, yizi_min)),
         "fade_neg_days": max(1, min(10, fade_neg_days)),
     }
@@ -2274,6 +2278,8 @@ def concept_leader_cycle_get(
     follow_days: int = Query(5, ge=1, le=15),
     ice_point_downs: int = Query(5, ge=1, le=30),
     climax_ratio: float = Query(0.5, ge=0.1, le=1.0),
+    climax_ups: int = Query(7, ge=1, le=500, description="涨停家数达到该值判定高潮"),
+    extreme_ups: int = Query(15, ge=2, le=500, description="涨停家数达到该值判定极致"),
     yizi_min: int = Query(3, ge=1, le=10),
     fade_neg_days: int = Query(2, ge=1, le=10),
     manual_stages: str | None = Query(None, description="手动阶段划分 JSON: [{name,start,end,leader}]"),
@@ -2310,9 +2316,11 @@ def concept_leader_cycle_get(
         down_streak, fade_limit_downs, divergence_min_breaks,
         divergence_min_downs, fade_member_ratio, divergence_break_ratio,
         divergence_down_ratio, trend_mcap, trend_min_boards, aux_count,
-        aux_min_ret, follow_days, ice_point_downs, climax_ratio, yizi_min,
-        fade_neg_days,
+        aux_min_ret, follow_days, ice_point_downs, climax_ratio, climax_ups,
+        extreme_ups, yizi_min, fade_neg_days,
     )
+    if cycle["extreme_ups"] <= cycle["climax_ups"]:
+        raise HTTPException(status_code=400, detail="极致阈值必须大于高潮阈值")
     fp = _concept_cycle_fingerprint(params, cycle)
     record = concept_cycle.load_cycle(request.app.state.repo.store.data_dir, fp)
     if record is None:
@@ -2349,6 +2357,8 @@ class ConceptLeaderCycleRequest(BaseModel):
     follow_days: int = 5
     ice_point_downs: int = 5
     climax_ratio: float = 0.5
+    climax_ups: int = 7
+    extreme_ups: int = 15
     yizi_min: int = 3
     fade_neg_days: int = 2
     leader_overrides: list[dict[str, Any]] | None = None
@@ -2383,8 +2393,11 @@ def concept_leader_cycle_post(request: Request, req: ConceptLeaderCycleRequest):
         req.fade_member_ratio, req.divergence_break_ratio,
         req.divergence_down_ratio, req.trend_mcap, req.trend_min_boards,
         req.aux_count, req.aux_min_ret, req.follow_days, req.ice_point_downs,
-        req.climax_ratio, req.yizi_min, req.fade_neg_days,
+        req.climax_ratio, req.climax_ups, req.extreme_ups, req.yizi_min,
+        req.fade_neg_days,
     )
+    if cycle["extreme_ups"] <= cycle["climax_ups"]:
+        raise HTTPException(status_code=400, detail="极致阈值必须大于高潮阈值")
 
     try:
         mappings = parse_concept_mappings(
@@ -2591,6 +2604,10 @@ def concept_leader_cycle_refresh(request: Request, req: ConceptCycleRefreshReque
     effective_window_days = concept_cycle.refresh_window_days(
         repo, old, saved_window_days,
     )
+    saved_cycle = dict(saved.get("cycle") or {})
+    # 兼容旧缓存: 补齐后来新增的情绪判定阈值默认值
+    saved_cycle.setdefault("climax_ups", 7)
+    saved_cycle.setdefault("extreme_ups", 15)
     fresh = _build_cycle_record(
         repo,
         tab_key=str(old.get("tab_key") or saved.get("tab_key") or ""),
@@ -2601,7 +2618,7 @@ def concept_leader_cycle_refresh(request: Request, req: ConceptCycleRefreshReque
         mappings=mappings,
         excluded=excluded,
         stock_rules=stock_rules,
-        cycle=dict(saved.get("cycle") or {}),
+        cycle=saved_cycle,
         leader_overrides=concept_cycle.collect_leader_overrides(old),
         manual_stages=saved.get("manual_stages"),
     )
@@ -2617,7 +2634,7 @@ def concept_leader_cycle_refresh(request: Request, req: ConceptCycleRefreshReque
         int(saved.get("top_n") or 10),
         mappings,
         excluded,
-        dict(saved.get("cycle") or {}),
+        saved_cycle,
         stock_rules,
         saved.get("manual_stages"),
     )
@@ -2647,6 +2664,29 @@ def stock_concepts(
         raise HTTPException(status_code=400, detail="start 不能晚于 end")
     svc = StockConceptService(request.app.state.repo.store.data_dir)
     return svc.concepts_in_range(target, start=start, end=end)
+
+
+@router.get("/stock-concept-cycles")
+def stock_concept_cycles(
+    request: Request,
+    symbol: str = Query(..., min_length=1, description="标的代码, 如 600000.SH"),
+    start: date | None = None,
+    end: date | None = None,
+):
+    """个股涨停概念对应的情绪周期阶段: 供日K「周期」蒙板展示。
+
+    概念取日期范围内该股的 ext_limit_up_concept 涨停概念; 周期阶段取
+    data/concept_leader_cycle 中各概念的最新缓存记录。
+    """
+    from app.services.stock_concepts import StockConceptService
+
+    target = symbol.strip()
+    if not target:
+        raise HTTPException(status_code=400, detail="symbol 不能为空")
+    if start and end and start > end:
+        raise HTTPException(status_code=400, detail="start 不能晚于 end")
+    svc = StockConceptService(request.app.state.repo.store.data_dir)
+    return svc.concept_cycles_in_range(target, start=start, end=end)
 
 
 @router.get("/limit-pools")

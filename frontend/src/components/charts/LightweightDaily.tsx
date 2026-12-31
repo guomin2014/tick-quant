@@ -53,7 +53,7 @@ const eventTextColor = (event: EventMarker, row: OHLC, theme: Theme) => event.ev
   : event.event === 'limit_down' ? EVENT_COLORS.limit_down.label[theme] : eventBodyColor(event.event, row, theme)
 
 export function LightweightDaily({ data, assetType, symbol = '', height = 480, activeIndicators = [], showMA = true, showInfoBar = true,
-  markers = [], ranges, priceLines, showMarkers = true, markerStyle = 'label', showGaps = false, conceptsByDate, volumeCompare = { enabled: true, days: 1 }, addedDate, strategyDate,
+  markers = [], ranges, cycleRanges, priceLines, showMarkers = true, markerStyle = 'label', showGaps = false, conceptsByDate, volumeCompare = { enabled: true, days: 1 }, addedDate, strategyDate,
   linkedPrice, onPriceHover, focusDate, deriveMovingAverages = false, onDateClick, onPriceDoubleClick, visibleBars, stockInfo,
   customIndicatorValues, customVolumeCompare, alignedLayout = false, mainTimeAxis = false, reservedBottomSpace, timeMode = 'daily', periodCode }: DailyChartProps) {
   const rows = useMemo(() => {
@@ -197,8 +197,9 @@ export function LightweightDaily({ data, assetType, symbol = '', height = 480, a
       high: gap.high,
       ...GAP_COLORS[gap.direction][theme],
     }))
-    return { dates, ranges, priceLines, tradeMarkers, ...(priceZones.length ? { priceZones } : {}), drawings: paneDrawings[0], verticals }
-  }, [rows, ranges, priceLines, addedDate, markedDate, focusedBar, focusDate, paneDrawings, timeMode, unfilledGaps, theme,
+    const annotationRanges = cycleRanges?.length ? [...(ranges ?? []), ...cycleRanges] : ranges
+    return { dates, ranges: annotationRanges, priceLines, tradeMarkers, ...(priceZones.length ? { priceZones } : {}), drawings: paneDrawings[0], verticals }
+  }, [rows, ranges, cycleRanges, priceLines, addedDate, markedDate, focusedBar, focusDate, paneDrawings, timeMode, unfilledGaps, theme,
     showMarkers, markers, events, markerStyle])
   const volumeLabels = useMemo(() => selected.includes('vol') && volumeCompare.enabled ? rows.flatMap((row, idx) => {
     const ratio = volumeRatioAt(rows, idx, volumeCompare.days)

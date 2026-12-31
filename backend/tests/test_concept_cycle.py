@@ -14,6 +14,7 @@ from app.services.concept_cycle import (
     _run_machine,
     build_cycle_analysis,
     merge_refreshed_cycle,
+    params_fingerprint,
     refresh_window_days,
 )
 from app.services.concept_leader import parse_concept_mappings
@@ -743,3 +744,67 @@ def test_merge_refreshed_cycle_only_updates_last_stage(tmp_path):
     # 成员序列合并旧/新日期, 新交易日股票数据可用
     assert all_days[8].isoformat() in merged["series"][symbols[2]]["dates"]
     assert all_days[0].isoformat() in merged["series"][symbols[0]]["dates"]
+
+
+def _limit_up_crowd_specs(days: list[date], extra_count: int) -> dict[str, dict[int, dict]]:
+    """D0..D2 龙头 A 三连板, D3 断板跌停; D3 另有 extra_count 只首板。"""
+    specs: dict[str, dict[int, dict]] = {
+        "A": {
+            0: {"up": True, "boards": 1, "pct": 0.10},
+            1: {"up": True, "boards": 2, "pct": 0.10},
+            2: {"up": True, "boards": 3, "pct": 0.10},
+            3: {"down": True, "pct": -0.10},
+        },
+    }
+    for i in range(extra_count):
+        specs[f"X{i:02d}"] = {3: {"up": True, "boards": 1, "pct": 0.10}}
+    return specs
+
+
+def test_daily_sentiment_absolute_limit_up_thresholds_take_priority():
+    """涨停家数达阈值优先判高潮/极致, 覆盖龙头断板与跌停带来的分歧。"""
+    days = _days(date(2026, 12, 24), 4)
+    iso = [d.isoformat() for d in days]
+    stages = [{"name": "", "start": iso[0], "end": iso[3], "leader": "A"}]
+
+    def verdict(extra: int, **overrides) -> str:
+        res = _run(days, _limit_up_crowd_specs(days, extra), manual_stages=stages, **overrides)
+        row = next(r for r in res["daily"] if r["date"] == iso[3])
+        return row["sentiment"]
+
+    # 6 只未达高潮阈值 → 仍按龙头断板+跌停判分歧
+    assert verdict(6) == "分歧"
+    # 达到 7 只 → 高潮 (重新计算后 8/15 同理覆盖分歧)
+    assert verdict(7) == "高潮"
+    assert verdict(14) == "高潮"
+    # 达到 15 只 → 极致
+    assert verdict(15) == "极致"
+    assert verdict(20) == "极致"
+
+
+def test_daily_sentiment_thresholds_are_configurable():
+    days = _days(date(2026, 12, 24), 4)
+    iso = [d.isoformat() for d in days]
+    stages = [{"name": "", "start": iso[0], "end": iso[3], "leader": "A"}]
+    specs = _limit_up_crowd_specs(days, 4)
+
+    res = _run(days, specs, manual_stages=stages)
+    row = next(r for r in res["daily"] if r["date"] == iso[3])
+    assert row["sentiment"] == "分歧"
+
+    res = _run(days, specs, manual_stages=stages, climax_ups=4, extreme_ups=6)
+    row = next(r for r in res["daily"] if r["date"] == iso[3])
+    assert row["sentiment"] == "高潮"
+
+    res = _run(days, specs, manual_stages=stages, climax_ups=4, extreme_ups=4)
+    row = next(r for r in res["daily"] if r["date"] == iso[3])
+    assert row["sentiment"] == "极致"
+
+
+def test_cycle_fingerprint_changes_with_sentiment_thresholds():
+    args = ("concept:机器人", 30, 3, 5, 10, [], set())
+    base = params_fingerprint(*args, {"climax_ups": 7, "extreme_ups": 15})
+    changed_climax = params_fingerprint(*args, {"climax_ups": 8, "extreme_ups": 15})
+    changed_extreme = params_fingerprint(*args, {"climax_ups": 7, "extreme_ups": 20})
+    assert base != changed_climax
+    assert base != changed_extreme

@@ -146,6 +146,29 @@ it('fits a newly selected trade of the same symbol without resetting the viewpor
   expect(native.createChart).toHaveBeenCalledOnce()
 })
 
+it('overlays stock cycle masks with existing ranges without resetting the viewport', async () => {
+  const rows = [
+    { date: '2026-11-03', open: 10, high: 11, low: 9, close: 10, volume: 100 },
+    { date: '2026-11-04', open: 10, high: 11, low: 9, close: 10.5, volume: 100 },
+    { date: '2026-11-05', open: 10.5, high: 12, low: 10, close: 11, volume: 100 },
+  ]
+  const updates = vi.spyOn(ChartAnnotations.prototype, 'update')
+  try {
+    const render = (cycleRanges?: { start: string; end: string; label?: string; color?: string }[]) => act(async () => root.render(
+      <LightweightDaily symbol="603370.SH" data={rows} visibleBars="all" showMarkers={false}
+        ranges={[{ start: '2026-11-03', end: '2026-11-04' }]} cycleRanges={cycleRanges} />))
+    await render()
+    const initialFits = native.timeScale.fitContent.mock.calls.length
+    await render([{ start: '2026-11-04', end: '2026-11-05', label: '阶段一', color: 'rgba(56, 189, 248, 0.16)' }])
+    expect(native.timeScale.fitContent).toHaveBeenCalledTimes(initialFits)
+    const annotations = updates.mock.calls.map(([value]) => value).filter(value => value.dates?.length === rows.length).at(-1)!
+    expect(annotations.ranges).toEqual([
+      { start: '2026-11-03', end: '2026-11-04' },
+      { start: '2026-11-04', end: '2026-11-05', label: '阶段一', color: 'rgba(56, 189, 248, 0.16)' },
+    ])
+  } finally { updates.mockRestore() }
+})
+
 it('marks the exact strategy candle even with event markers hidden and handles a missing session', async () => {
   const rows = ['2026-11-04', '2026-11-06'].map(date => ({ date, open: 10, high: 11, low: 9, close: 10 }))
   const updates = vi.spyOn(ChartAnnotations.prototype, 'update')

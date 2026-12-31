@@ -117,6 +117,7 @@ export const QK = {
   limitLadder:          (asOf?: string) => ['limit-ladder', asOf] as const,
   conceptLeader:        (asOf: string | undefined, params: string) => ['concept-leader', asOf ?? '', params] as const,
   stockConcepts:        (symbol: string, start?: string, end?: string) => ['stock-concepts', symbol, start ?? '', end ?? ''] as const,
+  stockConceptCycles:   (symbol: string, start?: string, end?: string) => ['stock-concept-cycles', symbol, start ?? '', end ?? ''] as const,
 
   // Backtest
   backtestStatus:       ['backtest-status'] as const,

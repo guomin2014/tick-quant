@@ -1753,6 +1753,40 @@ export interface StockConceptsResult {
   items: StockConceptItem[]
 }
 
+/** 个股涨停概念对应的情绪周期阶段 (来自 concept_leader_cycle 缓存) */
+export interface StockConceptCycleStage {
+  chain: number | null
+  stage: number
+  name: string
+  leader: string | null
+  leader_name: string
+  start: string
+  end: string
+  peak_boards?: number | null
+  peak_date?: string | null
+  status?: string | null
+  end_kind?: string | null
+}
+
+export interface StockConceptCycleItem {
+  concept: string
+  /** 该概念在个股上的涨停日 (请求日期范围内) */
+  concept_days?: string[]
+  tab_key?: string | null
+  theme?: string | null
+  fingerprint?: string | null
+  as_of?: string | null
+  window_start?: string | null
+  window_end?: string | null
+  generated_at?: string | null
+  stages: StockConceptCycleStage[]
+}
+
+export interface StockConceptCyclesResult {
+  symbol: string
+  items: StockConceptCycleItem[]
+}
+
 // ===== 连板晋级对比 =====
 export interface LimitCompareStock {
   symbol: string
@@ -4769,6 +4803,14 @@ export const api = {
     if (start) params.set('start', start)
     if (end) params.set('end', end)
     return request<StockConceptsResult>(`/api/screener/stock-concepts?${params.toString()}`)
+  },
+
+  /** 个股涨停概念对应的情绪周期阶段: 供日K「周期」蒙板展示 */
+  stockConceptCycles: (symbol: string, start?: string, end?: string) => {
+    const params = new URLSearchParams({ symbol })
+    if (start) params.set('start', start)
+    if (end) params.set('end', end)
+    return request<StockConceptCyclesResult>(`/api/screener/stock-concept-cycles?${params.toString()}`)
   },
 
   conceptLeader: (params: {

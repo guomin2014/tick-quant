@@ -93,6 +93,8 @@ export interface DailyChartProps {
   markers?: ChartMarker[]
   strategyDate?: string
   ranges?: ChartRange[]
+  /** 个股涨停概念的情绪周期蒙板 (与 ranges 分开，切换时不改变视口 scope) */
+  cycleRanges?: ChartRange[]
   priceLines?: ChartPriceLine[]
   height?: number
   /** 等待自定义副图评估期间在画布下方预留的像素高度（不拉伸主图） */
