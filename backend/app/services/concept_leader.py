@@ -5,6 +5,8 @@
   某概念当天至少出现在一只涨停股上即算当天出现一次。
 - 分组名称映射按行所属交易日生效, 只影响分组统计与 tab 归属;
   总龙头单元格里展示的真实概念不经过映射。
+- 分组统计区间: 概念 tab 从该概念在统计窗口内首次出现日起至窗口结束日,
+  开始时间/涨停统计/排序均只统计该区间; 总龙头 tab 使用完整统计窗口。
 - 不新增持久化表: 统计窗口内直接窄读本地已落盘的 enriched 与扩展 parquet,
   30 交易日窗口读取耗时约几十毫秒, 且配置 (窗口 / 排名 / 映射) 每次请求可变,
   预计算落盘反而需要处理失效与配置维度, 因此每次动态查询。
@@ -84,6 +86,59 @@ def parse_concept_mappings(raw: str | None) -> list[ConceptMappingRule]:
     return rules
 
 
+@dataclass(frozen=True)
+class StockMappingRule:
+    """标的级分组映射: 指定日期区间内该股的每次涨停归入目标分组。
+
+    code 为纯代码 (不含交易所后缀), 匹配时与 symbol 的 "." 前缀比较。
+    """
+
+    code: str
+    to_name: str
+    start_date: date | None = None
+    end_date: date | None = None
+
+    def matches(self, code: str, day: date) -> bool:
+        if code != self.code:
+            return False
+        if self.start_date is not None and day < self.start_date:
+            return False
+        return not (self.end_date is not None and day > self.end_date)
+
+
+def parse_stock_mappings(raw: str | None) -> list[StockMappingRule]:
+    """解析标的映射规则 JSON; 非法输入 fail-closed 抛 ValueError。
+
+    条目: {"symbol": "000555.SZ"|"000555", "to": "量子科技",
+           "start_date": "YYYY-MM-DD", "end_date": "YYYY-MM-DD"}
+    """
+    if raw is None or not raw.strip():
+        return []
+    try:
+        payload = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise ValueError("stock_mappings 不是合法 JSON") from exc
+    if not isinstance(payload, list):
+        raise ValueError("stock_mappings 必须是数组")
+    if len(payload) > 500:
+        raise ValueError("stock_mappings 规则数量过多")
+    rules: list[StockMappingRule] = []
+    for idx, item in enumerate(payload, start=1):
+        if not isinstance(item, dict):
+            raise ValueError(f"第 {idx} 条标的映射规则格式错误")
+        sym = str(item.get("symbol") or item.get("code") or "").strip()
+        dst = str(item.get("to") or "").strip()
+        code = sym.split(".")[0].strip() if sym else ""
+        if not code or not dst:
+            raise ValueError(f"第 {idx} 条标的映射规则缺少标的代码或目标分组")
+        start = _parse_optional_date(item.get("start_date"), "start_date", idx)
+        end = _parse_optional_date(item.get("end_date"), "end_date", idx)
+        if start is not None and end is not None and start > end:
+            raise ValueError(f"第 {idx} 条标的映射规则开始日期晚于结束日期")
+        rules.append(StockMappingRule(code, dst, start, end))
+    return rules
+
+
 def parse_excluded_concepts(raw: str | None) -> set[str]:
     """解析过滤概念 JSON 数组; 非法输入 fail-closed 抛 ValueError。"""
     if raw is None or not raw.strip():
@@ -141,6 +196,24 @@ def _run_stats(days: set[date], trading_days: list[date]) -> tuple[int, date | N
         else:
             cur = 0
     return max_run, last
+
+
+def _tab_run_stats(
+    days: set[date], trading_days: list[date], start_idx: int
+) -> tuple[int, int, date | None]:
+    """分组统计起点 (首次出现日) 以来的涨停次数、最大连板与最后涨停日。"""
+    count = max_run = cur = 0
+    last: date | None = None
+    for day in trading_days[start_idx:]:
+        if day in days:
+            count += 1
+            cur += 1
+            if cur > max_run:
+                max_run = cur
+            last = day
+        else:
+            cur = 0
+    return count, max_run, last
 
 
 class ConceptLeaderService:
@@ -270,10 +343,12 @@ class ConceptLeaderService:
         top_n: int = 10,
         mappings: list[ConceptMappingRule] | None = None,
         excluded_concepts: set[str] | None = None,
+        stock_mappings: list[StockMappingRule] | None = None,
         recent_days: int = DEFAULT_RECENT_CONSECUTIVE_DAYS,
     ) -> dict[str, Any]:
         rules = list(mappings or [])
         excluded = set(excluded_concepts or ())
+        stock_rules = list(stock_mappings or [])
         all_dates = enriched_partition_dates(self.data_dir, "stock", end=as_of)
         if not all_dates:
             return self._empty(as_of)
@@ -343,6 +418,33 @@ class ConceptLeaderService:
                 concept_rows[mapped] = concept_rows.get(mapped, 0) + 1
                 concept_symbols.setdefault(mapped, set()).add(sym)
 
+        # 标的级映射: 日期区间内该股每次涨停归入目标分组。
+        # 作用于全部涨停对 (含仅 enriched 有记录的), 使分组出现天数/成分/
+        # 单元格概念标签与接力周期 participates 口径一致。
+        pair_group_extra: dict[tuple[str, date], list[str]] = {}
+        if stock_rules:
+            sym_rules: dict[str, list[StockMappingRule]] = {}
+            for r in stock_rules:
+                sym_rules.setdefault(r.code, []).append(r)
+            for (sym, day) in limit_pairs:
+                code = sym.split(".")[0]
+                rules_for_sym = sym_rules.get(code)
+                if not rules_for_sym:
+                    continue
+                for r in rules_for_sym:
+                    if not r.matches(code, day):
+                        continue
+                    # 标的映射产出的名字视同概念名, 再过一遍概念映射链
+                    grp = _apply_mapping(r.to_name, day, rules)
+                    if grp in excluded:
+                        continue
+                    concept_days.setdefault(grp, set()).add(day)
+                    concept_rows[grp] = concept_rows.get(grp, 0) + 1
+                    concept_symbols.setdefault(grp, set()).add(sym)
+                    extra = pair_group_extra.setdefault((sym, day), [])
+                    if grp not in extra:
+                        extra.append(grp)
+
         limit_days: dict[str, set[date]] = {}
         for sym, day in limit_pairs:
             limit_days.setdefault(sym, set()).add(day)
@@ -406,13 +508,27 @@ class ConceptLeaderService:
         first_window_idx = cal_index.get(trading_days[0], 0)
         first_prev_day = calendar[first_window_idx - 1] if first_window_idx > 0 else None
 
-        def _sort_key(sym: str, *, leader_first: bool) -> tuple[Any, ...]:
+        trading_idx = {day: idx for idx, day in enumerate(trading_days)}
+        # 概念分组统计区间起点 = 概念在统计窗口内首次出现日 (出现日均为涨停归属日)
+        concept_start_idx: dict[str, int] = {
+            concept: trading_idx[min(cdays)]
+            for concept, cdays in concept_days.items()
+            if cdays
+        }
+        window_start_iso = trading_days[0].isoformat()
+        window_end_iso = trading_days[-1].isoformat()
+
+        def _sort_key(sym: str, *, leader_first: bool, start_idx: int = 0) -> tuple[Any, ...]:
             days = limit_days.get(sym, set())
-            max_run, last = run_stats.get(sym, (0, None))
+            if leader_first:
+                max_run, last = run_stats.get(sym, (0, None))
+                count = len(days)
+            else:
+                count, max_run, last = _tab_run_stats(days, trading_days, start_idx)
             last_ord = last.toordinal() if last else 0
             if leader_first:
-                return (-max_run, -len(days), -last_ord, sym)
-            return (-len(days), -max_run, -last_ord, sym)
+                return (-max_run, -count, -last_ord, sym)
+            return (-count, -max_run, -last_ord, sym)
 
         tabs: list[dict[str, Any]] = [
             {
@@ -422,10 +538,13 @@ class ConceptLeaderService:
                 "appear_days": None,
                 "recent3": False,
                 "recent_streak": 0,
+                "start_date": window_start_iso,
+                "end_date": window_end_iso,
                 "symbols": sorted(leader_symbols, key=lambda s: _sort_key(s, leader_first=True)),
             }
         ]
         for concept in top_concepts + extra_recent:
+            start_idx = concept_start_idx.get(concept, 0)
             tabs.append(
                 {
                     "key": f"concept:{concept}",
@@ -434,9 +553,13 @@ class ConceptLeaderService:
                     "appear_days": len(concept_days[concept]),
                     "recent3": concept in recent_concepts,
                     "recent_streak": recent_streak.get(concept, 0),
+                    "start_date": trading_days[start_idx].isoformat(),
+                    "end_date": window_end_iso,
                     "symbols": sorted(
                         concept_symbols.get(concept, set()),
-                        key=lambda s: _sort_key(s, leader_first=False),
+                        key=lambda s: _sort_key(
+                            s, leader_first=False, start_idx=start_idx
+                        ),
                     ),
                 }
             )
@@ -453,10 +576,14 @@ class ConceptLeaderService:
             for idx, day in enumerate(trading_days):
                 pair = (sym, day)
                 if pair in limit_pairs:
+                    cell_concepts = list(raw_concepts.get(pair, []))
+                    for grp in pair_group_extra.get(pair, []):
+                        if grp not in cell_concepts:
+                            cell_concepts.append(grp)
                     cells.append(
                         {
                             "type": type_by_pair.get(pair) or "涨停",
-                            "concepts": list(raw_concepts.get(pair, [])),
+                            "concepts": cell_concepts,
                         }
                     )
                 elif pair in limit_down_pairs:
@@ -504,6 +631,8 @@ class ConceptLeaderService:
                     "appear_days": None,
                     "recent3": False,
                     "recent_streak": 0,
+                    "start_date": None,
+                    "end_date": None,
                     "symbols": [],
                 }
             ],

@@ -1846,6 +1846,10 @@ export interface ConceptLeaderTab {
   recent3: boolean
   /** 截至最新交易日实际连续出现的交易日数 (受统计窗口限制) */
   recent_streak: number
+  /** 分组统计起点: 概念在统计窗口内首次出现日; 总龙头为统计窗口起点 */
+  start_date: string | null
+  /** 分组统计终点: 统计窗口结束日 */
+  end_date: string | null
   symbols: string[]
 }
 

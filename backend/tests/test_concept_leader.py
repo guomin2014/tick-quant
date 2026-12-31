@@ -205,6 +205,35 @@ def test_concept_tabs_ranking_recent3_and_mapping(tmp_path):
     assert "C" in labels5
 
 
+def test_concept_tab_start_date_and_window_scoped_stats(tmp_path):
+    days = _dates(date(2026, 12, 1), 5)  # D0..D4
+    syms = ["000001.SZ", "000002.SZ"]
+    for day in days:
+        _write_enriched(tmp_path, day, [{"symbol": s, "close": 10.0} for s in syms])
+    _write_instruments(tmp_path, {"000001.SZ": "甲", "000002.SZ": "乙"})
+    # 概念 X 在 D2 首次出现
+    _write_ext(tmp_path, days[0], [("000001.SZ", "Y", "放量涨停"), ("000002.SZ", "Y", "放量涨停")])
+    _write_ext(tmp_path, days[1], [("000001.SZ", "Y", "放量涨停"), ("000002.SZ", "Y", "放量涨停")])
+    _write_ext(tmp_path, days[2], [("000002.SZ", "X", "放量涨停")])
+    _write_ext(tmp_path, days[3], [("000001.SZ", "X", "放量涨停"), ("000002.SZ", "X", "放量涨停")])
+    _write_ext(tmp_path, days[4], [("000001.SZ", "X", "放量涨停"), ("000002.SZ", "X", "放量涨停")])
+
+    svc = _service(tmp_path)
+    res = svc.build(days[-1], window_days=5, leader_days=2, top_n=10)
+    tabs = {t["key"]: t for t in res["tabs"]}
+    x = tabs["concept:X"]
+    assert x["start_date"] == days[2].isoformat()
+    assert x["end_date"] == days[4].isoformat()
+    assert x["appear_days"] == 3
+    # 排序按分组统计区间 (D2..D4) 内的涨停次数/连板: 000002 三次三连板 > 000001 两次
+    assert x["symbols"] == ["000002.SZ", "000001.SZ"]
+    # 总龙头 tab 使用完整统计窗口起点
+    assert tabs["leader"]["start_date"] == days[0].isoformat()
+    assert tabs["leader"]["end_date"] == days[-1].isoformat()
+    # 全局 stocks 仍保存完整窗口统计 (000001 在 D0..D1 + D3..D4 共 4 次涨停)
+    assert res["stocks"]["000001.SZ"]["limit_count"] == 4
+
+
 def test_leader_cells_real_concepts_and_returns(tmp_path):
     days = _dates(date(2026, 12, 1), 6)  # D0..D5, 窗口 5 天 = D1..D5
     closes = {

@@ -16,7 +16,7 @@ import hashlib
 import json
 import logging
 from collections.abc import AsyncIterator
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -34,6 +34,7 @@ def _params_fingerprint(
     top_n: int,
     mappings: list[Any],
     excluded_concepts: set[str],
+    stock_mappings: list[Any] | None = None,
 ) -> str:
     """统计参数 + tab 的稳定指纹, 作为缓存文件名。"""
     payload = {
@@ -52,6 +53,15 @@ def _params_fingerprint(
             for r in mappings
         ],
         "excluded": sorted(excluded_concepts),
+        "stock_mappings": [
+            {
+                "code": r.code,
+                "to": r.to_name,
+                "start_date": r.start_date.isoformat() if r.start_date else None,
+                "end_date": r.end_date.isoformat() if r.end_date else None,
+            }
+            for r in (stock_mappings or [])
+        ],
     }
     raw = json.dumps(payload, ensure_ascii=False, sort_keys=True)
     return hashlib.sha1(raw.encode("utf-8")).hexdigest()[:24]
@@ -123,6 +133,7 @@ def build_tab_payload(
     top_n: int,
     mappings: list[Any],
     excluded_concepts: set[str],
+    stock_mappings: list[Any] | None = None,
 ) -> dict[str, Any]:
     """构建分析 payload; 失败返回 {"error": ...}。"""
     from app.services.concept_leader import ConceptLeaderService
@@ -138,6 +149,7 @@ def build_tab_payload(
         top_n=top_n,
         mappings=mappings,
         excluded_concepts=excluded_concepts,
+        stock_mappings=stock_mappings,
         recent_days=recent_days,
     )
     tab = next((t for t in result.get("tabs") or [] if t.get("key") == tab_key), None)
@@ -145,6 +157,10 @@ def build_tab_payload(
         return {"error": f"未找到分组 {tab_key}"}
     stocks_map = result.get("stocks") or {}
     days = result.get("trading_days") or []
+    # 分组从概念首次出现日开始: 日期序列与涨停统计只取分组统计区间
+    start_date = tab.get("start_date")
+    start_idx = days.index(start_date) if start_date in days else 0
+    tab_days = days[start_idx:]
     symbols = [s for s in (tab.get("symbols") or []) if s in stocks_map]
     if not symbols:
         return {"error": "该分组在统计窗口内暂无成分股"}
@@ -158,13 +174,23 @@ def build_tab_payload(
         rets = "/".join(
             _fmt_ret(stock.get(k)) for k in ("ret_5d", "ret_10d", "ret_20d")
         )
+        cells = (stock.get("cells") or [])[start_idx:]
+        limit_count = max_streak = cur = 0
+        for cell in cells:
+            if isinstance(cell, dict) and "跌停" not in str(cell.get("type") or ""):
+                limit_count += 1
+                cur += 1
+                if cur > max_streak:
+                    max_streak = cur
+            else:
+                cur = 0
         tokens = " ".join(
             f"{d[5:].replace('-', '')}{_cell_token(c)}"
-            for d, c in zip(days, stock.get("cells") or [], strict=False)
+            for d, c in zip(tab_days, cells, strict=False)
         )
         stock_lines.append(
-            f"- {name}({code}) 涨停{stock.get('limit_count', 0)}次 "
-            f"最高连板{stock.get('max_streak', 0)} "
+            f"- {name}({code}) 涨停{limit_count}次 "
+            f"最高连板{max_streak} "
             f"5/10/20日 {rets} :: {tokens}"
         )
 
@@ -173,9 +199,9 @@ def build_tab_payload(
         "tab_label": tab.get("label") or tab_key,
         "tab_kind": tab.get("kind") or "concept",
         "as_of": result.get("as_of"),
-        "window_start": result.get("window_start"),
-        "day_count": result.get("day_count") or len(days),
-        "trading_days": days,
+        "window_start": tab_days[0] if tab_days else result.get("window_start"),
+        "day_count": len(tab_days),
+        "trading_days": tab_days,
         "total_symbols": len(symbols),
         "analyzed_symbols": len(picked),
         "stock_lines": stock_lines,
@@ -306,6 +332,7 @@ async def analyze_stream(
     top_n: int,
     mappings: list[Any],
     excluded_concepts: set[str],
+    stock_mappings: list[Any] | None = None,
     quote_service=None,
     depth_service=None,
 ) -> AsyncIterator[str]:
@@ -319,7 +346,8 @@ async def analyze_stream(
 
     data_dir = Path(repo.store.data_dir)
     fingerprint = _params_fingerprint(
-        tab_key, window_days, recent_days, leader_days, top_n, mappings, excluded_concepts
+        tab_key, window_days, recent_days, leader_days, top_n, mappings,
+        excluded_concepts, stock_mappings,
     )
 
     payload = build_tab_payload(
@@ -331,6 +359,7 @@ async def analyze_stream(
         top_n=top_n,
         mappings=mappings,
         excluded_concepts=excluded_concepts,
+        stock_mappings=stock_mappings,
     )
     if payload.get("error"):
         yield json.dumps({"type": "error", "message": payload["error"]}, ensure_ascii=False)
@@ -413,7 +442,7 @@ async def analyze_stream(
                 "window_end": payload.get("as_of"),
                 "window_start": payload.get("window_start"),
                 "day_count": payload.get("day_count"),
-                "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                "generated_at": datetime.now(UTC).isoformat(timespec="seconds"),
                 "content": content,
             },
         )

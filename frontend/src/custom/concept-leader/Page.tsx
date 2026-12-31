@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { ArrowDown, ArrowUp, ArrowUpDown, Crown, Flame, Plus, RefreshCw, Repeat, Settings2, Sparkles, X } from 'lucide-react'
+import { ArrowDown, ArrowUp, ArrowUpDown, Crown, Flame, Plus, RefreshCw, Repeat, Settings2, X } from 'lucide-react'
 import { PageHeader } from '@/components/PageHeader'
 import { EmptyState } from '@/components/EmptyState'
 import { ErrorState } from '@/components/ErrorState'
@@ -624,7 +624,6 @@ function LeaderTable({
   recentDays,
   onStockClick,
   activeSymbol,
-  onAiAnalyze,
   onCycleAnalyze,
 }: {
   tab: ConceptLeaderTab | undefined
@@ -636,14 +635,36 @@ function LeaderTable({
   recentDays: number
   onStockClick: (symbol: string, name?: string, navList?: NavItem[]) => void
   activeSymbol: string | null
-  onAiAnalyze: (tab: ConceptLeaderTab) => void
   onCycleAnalyze: (tab: ConceptLeaderTab) => void
 }) {
   const [sortSpecs, setSortSpecs] = useState<SortSpec[]>([])
   const [filterDay, setFilterDay] = useState<string | null>(null)
   if (!tab) return null
   const isLeader = tab.kind === 'leader'
-  const allRows = tab.symbols.map(sym => stocks[sym]).filter((s): s is ConceptLeaderStock => Boolean(s))
+  // 概念分组从概念在统计窗口内首次出现日开始: 日期列、单元格与涨停统计均按分组区间切片
+  const rawStartIdx = tab.start_date ? days.indexOf(tab.start_date) : 0
+  const tabStartIdx = rawStartIdx > 0 ? rawStartIdx : 0
+  const tabDays = tabStartIdx > 0 ? days.slice(tabStartIdx) : days
+  const allRows = tab.symbols
+    .map(sym => stocks[sym])
+    .filter((s): s is ConceptLeaderStock => Boolean(s))
+    .map(stock => {
+      if (tabStartIdx <= 0) return stock
+      const cells = stock.cells.slice(tabStartIdx)
+      let limitCount = 0
+      let maxStreak = 0
+      let cur = 0
+      for (const cell of cells) {
+        if (cell != null && typeof cell === 'object' && !cell.type.includes('跌停')) {
+          limitCount += 1
+          cur += 1
+          if (cur > maxStreak) maxStreak = cur
+        } else {
+          cur = 0
+        }
+      }
+      return { ...stock, cells, limit_count: limitCount, max_streak: maxStreak }
+    })
   // 涨停次数 / 最近涨停 过滤仅作用于概念分组 tab, 总龙头 tab 保持后端返回的完整龙头列表
   const configRows = isLeader ? allRows : allRows.filter(stock => {
     const countActive = minLimitCount > 0
@@ -651,11 +672,11 @@ function LeaderTable({
     if (!countActive && !recentActive) return true
     // 两个条件为或者关系: 满足任意一个即显示 (未启用/0 的条件不参与判断)
     const keepByCount = countActive && stock.limit_count >= minLimitCount
-    const keepByRecent = recentActive && hasRecentLimitUp(stock, days, recentLimitDays)
+    const keepByRecent = recentActive && hasRecentLimitUp(stock, tabDays, recentLimitDays)
     return keepByCount || keepByRecent
   })
   const boardRows = configRows.filter(stock => matchesBoardFilters(stock.symbol, stock.name, boardKeys))
-  const filterIdx = filterDay ? days.indexOf(filterDay) : -1
+  const filterIdx = filterDay ? tabDays.indexOf(filterDay) : -1
   const rawRows = filterIdx >= 0
     ? boardRows.filter(stock => {
         const cell = stock.cells[filterIdx]
@@ -696,6 +717,11 @@ function LeaderTable({
         </span>
         {tab.kind === 'concept' && tab.appear_days != null && (
           <span className="text-[11px] text-muted">窗口内出现 {tab.appear_days} 天</span>
+        )}
+        {(tab.start_date || tabDays[0]) && (
+          <span className="text-[11px] text-muted">
+            统计区间 {(tab.start_date ?? tabDays[0]).replace(/-/g, '')} ~ {(tab.end_date ?? tabDays[tabDays.length - 1]).replace(/-/g, '')}
+          </span>
         )}
         {tab.recent3 && (
           <span className="rounded-full bg-amber-400/15 px-2 py-0.5 text-[10px] font-medium text-amber-400">
@@ -815,7 +841,7 @@ function LeaderTable({
                     </th>
                   )
                 })}
-                {days.map(day => {
+                {tabDays.map(day => {
                   const active = filterDay === day
                   return (
                     <th
@@ -857,7 +883,7 @@ function LeaderTable({
                     {stock.name || '—'}
                   </td>
                   <td className={cn(fixedTd, 'text-center font-mono tabular-nums text-secondary')} style={colStyle('stats')}>
-                    {stock.limit_count}/{days.length}
+                    {stock.limit_count}/{tabDays.length}
                   </td>
                   {returnCells.map(col => {
                     const ret = col.value(stock)
@@ -1101,7 +1127,6 @@ export function ConceptLeader() {
                 recentDays={config.recentDays}
                 onStockClick={handleStockClick}
                 activeSymbol={previewSymbol}
-                onAiAnalyze={setAiTab}
                 onCycleAnalyze={setCycleTab}
               />
             </>

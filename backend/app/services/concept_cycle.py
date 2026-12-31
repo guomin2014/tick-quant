@@ -1,8 +1,9 @@
 """题材龙头接力周期分析 — 纯规则确定性状态机, 不调用 AI。
 
 口径 (与需求文档一致):
-- 阶段龙头 L_i: 同题材/成分股窗口内最高板 (成分股口径: tab universe 内涨停即计连板,
-  不因个股当日概念标签切换而截断序列), 板数阈值 leader_min_boards 参数化。
+- 阶段龙头 L_i: 同题材窗口内最高板 + 带动性最强 + 最早领涨, 板数阈值
+  leader_min_boards 参数化。题材参与以当日概念标签为主导 (涨停股池按概念分组,
+  经分组映射规则生效): 个股某日涨停的概念不属于本分组时不计入本分组连板/统计。
 - 阶段起点: L_i 本轮涨停序列的首次涨停日; 新阶段龙头在上一阶段龙头断板前已起涨时
   截断到断板日。阶段编号全局单调递增 (跨链不重置)。
 - 阶段终点: L_i 断板日 (收盘未涨停) 或失去领涨日 (他票板数反超);
@@ -71,7 +72,7 @@ def params_fingerprint(
 ) -> str:
     payload = {
         # 状态机口径版本: 规则变更时递增, 使旧缓存自动失效
-        "logic_version": 7,
+        "logic_version": 10,
         "tab_key": tab_key,
         "window_days": window_days,
         "recent_days": recent_days,
@@ -411,28 +412,23 @@ def build_cycle_analysis(
     # _load_enriched 未取连板列 (减少宽度), 这里补一个轻量扫描仅取连板/跌停标记。
     _fill_limit_flags(data_dir, cal_date_objs, sym_set, series)
 
-    # ---- 题材参与判定 ----
+    # ---- 题材参与判定: 以当日概念标签为主导 ----
     def participates(sym: str, d: str) -> bool:
-        """tab 成分股口径: universe 已是该分组成分, 涨停即计入题材连板。
+        """涨停日概念标签 (数据画像「涨停股池：按概念分组」经映射后) 归属本分组。
 
-        概念标签按日变化 (同一轮连板中途可能切到其它概念) 不能截断个股连板序列,
-        否则阶段起点会丢失首板日 (例如量子科技龙头证通电子 11-25 起涨)。
+        个股即使因其它交易日映射而进入 tab 成分, 某日涨停的概念不属于本分组时
+        也不计入本分组连板/涨停统计 (如证通电子 11-30 涨停概念为算力, 不算量子科技)。
         """
         cell = series[sym].get(d)
-        return bool(cell and cell.get("up"))
+        if not cell or not cell.get("up"):
+            return False
+        if is_leader_tab:
+            return True
+        return theme in (cell.get("concepts") or [])
 
-    # 概念分组只能从首次出现的时间开始分析 (即便统计窗口更早);
-    # 首次出现 = 窗口内该分组映射概念首次有涨停记录归属的交易日
-    analysis_start = days[0]
-    if not is_leader_tab:
-        for d in days:
-            day = date.fromisoformat(d)
-            if any(
-                theme in ((ext_cells.get((sym, day)) or {}).get("concepts") or [])
-                for sym in universe
-            ):
-                analysis_start = d
-                break
+    # 概念分组统计区间起点 = 概念在窗口内首次出现日 (由概念龙头服务统一口径);
+    # 首次出现前的行情不参与阶段划分与事件生成
+    analysis_start = str(tab.get("start_date") or days[0])
 
     analysis = _run_machine(
         cal_days=cal_days,
@@ -663,6 +659,58 @@ def _run_machine(
         except (ValueError, IndexError, TypeError):
             return None
 
+    def _run_window(sym: str, d: str) -> tuple[int, int, int]:
+        """(起涨下标, 结束下标, 区间内连板高度), 仅统计分组分析区间内。"""
+        i = day_idx[d]
+        start = max(run_start_idx(sym, i), win_lo)
+        end = i
+        while end < win_hi:
+            nxt = cal_days[end + 1]
+            cell = series[sym].get(nxt)
+            if not cell or not cell.get("up") or not participates(sym, nxt):
+                break
+            end += 1
+        return start, end, end - start + 1
+
+    def choose_stage_leader(d: str) -> str | None:
+        """从当日达到最低板数的标的中选出本阶段龙头。
+
+        口径: 最高板(本轮完整连板高度) > 最早领涨(起涨日早) > 起始日封板时间早
+        > 当日封板时间早 > 封成比高 > 代码。避免同板数并列时按代码误选
+        (如 12-04 格尔软件/大唐电信同为3板, 格尔后续4板且更早封板)。
+        """
+        day_boards = part_boards.get(d) or {}
+        cands = [s for s, b in day_boards.items() if b >= leader_min_boards]
+        if not cands:
+            return None
+
+        def _seal_ratio(cell: dict[str, Any]) -> float:
+            seal = cell.get("seal")
+            amt = cell.get("amount")
+            try:
+                if seal is not None and amt and float(amt) > 0:
+                    return float(seal) / float(amt)
+            except (TypeError, ValueError):
+                pass
+            return 0.0
+
+        def _key(sym: str) -> tuple[Any, ...]:
+            start, _end, peak_len = _run_window(sym, d)
+            start_cell = series[sym].get(cal_days[start]) or {}
+            cur_cell = series[sym].get(d) or {}
+            sm = _limit_mins(start_cell.get("limit_time"))
+            cm = _limit_mins(cur_cell.get("limit_time"))
+            return (
+                -peak_len,
+                start,
+                sm if sm is not None else 9999,
+                cm if cm is not None else 9999,
+                -_seal_ratio(cur_cell),
+                sym,
+            )
+
+        return min(cands, key=_key)
+
     def _find_confirm(
         dk: str,
         day_boards: dict[str, int],
@@ -711,10 +759,11 @@ def _run_machine(
         if d not in part_boards:
             cursor += 1
             continue
-        lead_sym, lead_boards = theme_top_on(d)
-        if lead_sym is None or lead_boards < leader_min_boards:
+        top_sym, lead_boards = theme_top_on(d)
+        if top_sym is None or lead_boards < leader_min_boards:
             cursor += 1
             continue
+        lead_sym = choose_stage_leader(d) or top_sym
 
         chain_no += 1
         chain = {"chain": chain_no, "status": "进行中", "stages": []}

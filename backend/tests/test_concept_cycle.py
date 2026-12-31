@@ -177,6 +177,59 @@ def test_stage_start_first_board_monotonic_and_one_row_per_date():
     assert stages_meta[-1]["status"] == "进行中"
 
 
+def test_stage_leader_prefers_higher_full_run_over_smaller_symbol():
+    """同一天达标并列时, 取本轮完整连板高度更高者为阶段龙头 (非按代码)。"""
+    days = _days(date(2026, 12, 1), 6)
+    iso = [d.isoformat() for d in days]
+    specs = {
+        "000001.SZ": {
+            0: {"up": True, "boards": 1, "pct": 0.10},
+            1: {"up": True, "boards": 2, "pct": 0.10},
+            2: {"up": True, "boards": 3, "pct": 0.10},
+            3: {"pct": 0.01},
+        },
+        "000002.SZ": {
+            0: {"up": True, "boards": 1, "pct": 0.10},
+            1: {"up": True, "boards": 2, "pct": 0.10},
+            2: {"up": True, "boards": 3, "pct": 0.10},
+            3: {"up": True, "boards": 4, "pct": 0.10},
+            4: {"pct": 0.01},
+        },
+    }
+    res = _run(days, specs)
+    stage = res["chains"][0]["stages"][0]
+    assert stage["leader"] == "000002.SZ"
+    assert stage["start"] == iso[0]
+    assert stage["peak_boards"] == 4
+    assert stage["peak_date"] == iso[3]
+    first = _row(res, iso[0])
+    assert first["event"] == "阶段龙头启动" and first["symbol"] == "000002.SZ"
+    assert first["boards"] == "1板"
+
+
+def test_stage_leader_tie_prefers_earlier_limit_up_time_on_start_day():
+    """完整连板高度与起涨日都相同时, 首板日更早封板者为阶段龙头。"""
+    days = _days(date(2026, 12, 1), 5)
+    iso = [d.isoformat() for d in days]
+    specs = {
+        "000001.SZ": {
+            0: {"up": True, "boards": 1, "pct": 0.10, "limit_time": "14:00"},
+            1: {"up": True, "boards": 2, "pct": 0.10, "limit_time": "14:05"},
+            2: {"up": True, "boards": 3, "pct": 0.10, "limit_time": "14:10"},
+            3: {"pct": 0.01},
+        },
+        "000002.SZ": {
+            0: {"up": True, "boards": 1, "pct": 0.10, "limit_time": "09:30"},
+            1: {"up": True, "boards": 2, "pct": 0.10, "limit_time": "09:30"},
+            2: {"up": True, "boards": 3, "pct": 0.10, "limit_time": "09:30"},
+            3: {"pct": 0.01},
+        },
+    }
+    res = _run(days, specs)
+    assert res["chains"][0]["stages"][0]["leader"] == "000002.SZ"
+    assert res["chains"][0]["stages"][0]["start"] == iso[0]
+
+
 def test_oscillation_timeout_without_new_first_board_fades():
     days = _days(date(2026, 12, 1), 9)
     iso = [d.isoformat() for d in days]
@@ -360,8 +413,8 @@ def _write_instruments(root, names: dict[str, str]) -> None:
     ).write_parquet(idir / "instruments.parquet")
 
 
-def test_concept_appearance_start_and_member_streak_not_truncated(tmp_path):
-    """概念分组从首次出现日开始; 成分股概念标签中途切换仍保留完整连板序列。"""
+def test_non_theme_concept_limit_up_excluded_from_cycle(tmp_path):
+    """成分股涨停但当日概念标签不属于本分组时, 不计入情绪周期统计。"""
     days = _days(date(2026, 12, 1), 8)
     sym = "002197.SZ"
     other = "000001.SZ"
@@ -376,11 +429,10 @@ def test_concept_appearance_start_and_member_streak_not_truncated(tmp_path):
                 {"symbol": other, "close": 10.0, "boards": 1 if i == 2 else 0},
             ],
         )
-    # sym D0..D3 概念为「国产算力」(未映射), 直到最后一日才以映射概念归入量子科技成分
+    # sym D0..D3 涨停概念为「国产算力」(未映射到量子科技), 仅最后一日才映射归入量子科技
     for i in range(4):
         _write_ext(tmp_path, days[i], [(sym, "国产算力", "放量涨停")])
-    # D2 另一只股票直接以「量子科技」涨停 → 概念分组首次出现日为 D2
-    _write_ext(tmp_path, days[2], [(sym, "国产算力", "放量涨停"), (other, "量子科技", "放量涨停")])
+    _write_ext(tmp_path, days[2], [(other, "量子科技", "放量涨停")])
     _write_ext(tmp_path, days[7], [(sym, "AI安全", "放量涨停")])
     _write_instruments(tmp_path, {sym: "证通电子", other: "量子测试"})
 
@@ -401,16 +453,41 @@ def test_concept_appearance_start_and_member_streak_not_truncated(tmp_path):
     )
     assert not res.get("error"), res
     assert res["analysis_start"] == days[2].isoformat()
+    # sym 的 4 连板概念为算力, 不能作为量子科技龙头/候选进入周期
+    assert res["chains"] == []
+    assert res["events"] == []
+    assert res["overview"]["status"] == "未启动"
+
+
+def test_concept_tag_switch_resets_cycle_board_streak(tmp_path):
+    """同日概念标签切到其它概念会打断本分组的连板计数, 阶段起点需从新序列开始。"""
+    days = _days(date(2026, 12, 1), 7)
+    sym = "002197.SZ"
+    concept_by_day = ["量子科技", "量子科技", "国产算力", "量子科技", "量子科技", "量子科技", "量子科技"]
+    boards = [1, 2, 3, 1, 2, 3, 4]
+    for i, d in enumerate(days):
+        _write_enriched(tmp_path, d, [{"symbol": sym, "close": 10.0 + i, "boards": boards[i]}])
+        _write_ext(tmp_path, d, [(sym, concept_by_day[i], "放量涨停")])
+    _write_instruments(tmp_path, {sym: "测试股"})
+
+    repo = SimpleNamespace(store=SimpleNamespace(data_dir=tmp_path))
+    res = build_cycle_analysis(
+        repo,
+        tab_key="concept:量子科技",
+        window_days=len(days),
+        recent_days=1,
+        leader_days=3,
+        top_n=10,
+        mappings=[],
+        excluded_concepts=set(),
+    )
+    assert not res.get("error"), res
     stages = res["chains"][0]["stages"]
-    assert stages[0]["leader"] == sym
-    # 首次出现前的 D0..D1 不计入阶段起点, 阶段起点截断到首次出现日 D2
-    assert stages[0]["start"] == days[2].isoformat()
+    # D2 概念变为国产算力不计入量子分组连板 → 新序列从 D3 首板起算
+    assert stages[0]["start"] == days[3].isoformat()
     assert stages[0]["peak_boards"] == 4
-    assert stages[0]["peak_date"] == days[3].isoformat()
-    # 一日期一条记录, 且首次出现日之前不产生事件
-    ev_dates = [e["date"] for e in res["events"]]
-    assert len(ev_dates) == len(set(ev_dates))
-    assert all(d >= days[2].isoformat() for d in ev_dates)
-    assert res["events"][0]["event"] == "阶段龙头启动"
-    assert res["events"][0]["date"] == days[2].isoformat()
-    assert res["events"][0]["boards"] == "3板"
+    assert stages[0]["peak_date"] == days[6].isoformat()
+    first_event = res["events"][0]
+    assert first_event["date"] == days[3].isoformat()
+    assert first_event["event"] == "阶段龙头启动"
+    assert first_event["boards"] == "1板"
