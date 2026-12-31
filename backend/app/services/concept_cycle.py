@@ -12,7 +12,8 @@
   - 候选 R: 断板日 boards∈{1,2} 的低位标的 (break 来源), 或震荡期间新出生的
     首板 (osc 来源); 断板日已 ≥3 板的并行股不算候选。
   - 接力确认: 候选连板 >= relay_min_boards (默认3, 即连板3天) 且板数唯一最高;
-    osc 来源还需强信号 —— 出生即一字板或连板超过上一阶段峰值, 否则只算补涨。
+    osc 来源还需强信号 —— 出生即一字板、连板超过上一阶段峰值, 或连板超过
+    3 板且首板/2板当天为题材高潮 (涨停个股 >= 7 只), 否则只算补涨。
   - 趋势龙 (大流通市值 + 高连板 + 多段涨停) 不参与接力/龙头竞选。
   - 退潮条件: 旧龙头连续跌停 >= down_streak; 连续震荡超过 oscillation_days
     日且期间无新首板; 或旧龙头连续负反馈 (跌幅 <= fade_neg_pct) 且无连板接力。
@@ -57,6 +58,8 @@ EXT_CONFIG_ID = "ext_limit_up_concept"
 _LOOKBACK_EXTRA = 20  # 窗口前多读的交易日, 用于识别涨停序列起点
 _MAX_UNIVERSE = 400   # 单 tab 成分股上限 (防超大概念拖慢装配)
 _CACHE_DIR = "concept_leader_cycle"
+OSC_CLIMAX_MIN_UPS = 7      # osc 候选首板/2板日高潮判定: 题材涨停个股数下限(含)
+OSC_CLIMAX_MIN_BOARDS = 3   # osc 候选需连板数大于等于 3 板才看高潮信号
 
 
 # ================================================================
@@ -98,7 +101,7 @@ def params_fingerprint(
 ) -> str:
     payload = {
         # 状态机口径版本: 规则变更时递增, 使旧缓存自动失效
-        "logic_version": 15,
+        "logic_version": 16,
         "tab_key": tab_key,
         "window_days": window_days,
         "recent_days": recent_days,
@@ -1253,6 +1256,19 @@ def _run_machine(
 
         return min(cands, key=_key)
 
+    def _is_climax_day(d: str) -> bool:
+        """当日题材涨停个股数达到高潮阈值 (>= 7)。"""
+        return len(part_boards.get(d) or {}) >= OSC_CLIMAX_MIN_UPS
+
+    def _osc_climax_signal(od: str) -> bool:
+        """osc 候选首板日或 2 板当天是否为高潮日。"""
+        i = day_idx.get(od)
+        if i is None:
+            return False
+        if _is_climax_day(cal_days[i]):
+            return True
+        return i + 1 < len(cal_days) and _is_climax_day(cal_days[i + 1])
+
     def _find_confirm(
         dk: str,
         day_boards: dict[str, int],
@@ -1265,17 +1281,22 @@ def _run_machine(
 
         pending 条目为 (观察日, 观察时板数, 来源, 一字标记):
         - break 来源 (断板日 boards∈{1,2} 的低位股): 达到阈值即确认;
-        - osc 来源 (断板后震荡期新出生首板): 还需强信号 —— 出生即一字板,
-          或连板数超过上一阶段峰值, 否则只算补涨不启动新阶段。
+        - osc 来源 (断板后震荡期新出生首板): 还需强信号 —— 出生即一字板、
+          连板数超过上一阶段峰值, 或连板超过 3 板且首板/2板当天为高潮
+          (题材涨停个股 >= 7 只), 否则只算补涨不启动新阶段。
         趋势龙不进入候选, 天然不会被确认。
         """
         qual: list[tuple[str, int]] = []
-        for s, (_od, _ob, origin, yizi) in pending.items():
+        for s, (od, _ob, origin, yizi) in pending.items():
             b = day_boards.get(s, 0)
             if b < relay_min_boards or s in trend_syms:
                 continue
             if origin == "osc" and not yizi and b <= prev_peak:
-                continue
+                climax_strong = (
+                    b >= OSC_CLIMAX_MIN_BOARDS and _osc_climax_signal(od)
+                )
+                if not climax_strong:
+                    continue
             qual.append((s, b))
         if not qual:
             return None

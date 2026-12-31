@@ -344,6 +344,100 @@ def test_osc_candidate_not_confirmed_without_strong_signal():
     assert res["chains"][0]["status"] == "已退潮"
 
 
+def _osc_stage_setup(days: list[date], climax_day_offsets: set[int]) -> dict[str, dict[int, dict]]:
+    """构造阶段1(3板)→阶段2(5板, D8断板)→D9起 C 的 osc 候选场景。
+
+    climax_day_offsets: 在这些日子额外补足 6 只首板, 使题材涨停数达到 7 只。
+    """
+    specs: dict[str, dict[int, dict]] = {
+        "A": {
+            0: {"up": True, "boards": 1, "pct": 0.10},
+            1: {"up": True, "boards": 2, "pct": 0.10},
+            2: {"up": True, "boards": 3, "pct": 0.10},
+            3: {"pct": 0.01},
+        },
+        # B 在 A 断板日首板, 作为 break 来源 D5 三板确认阶段2, 峰值冲到 5 板, D8 断板
+        "B": {
+            3: {"up": True, "boards": 1, "pct": 0.10},
+            4: {"up": True, "boards": 2, "pct": 0.10},
+            5: {"up": True, "boards": 3, "pct": 0.10},
+            6: {"up": True, "boards": 4, "pct": 0.10},
+            7: {"up": True, "boards": 5, "pct": 0.10},
+            8: {"pct": 0.01},
+        },
+        # C: D9 首板, 连续冲板到 D12 四板
+        "C": {
+            9: {"up": True, "boards": 1, "pct": 0.10},
+            10: {"up": True, "boards": 2, "pct": 0.10},
+            11: {"up": True, "boards": 3, "pct": 0.10},
+            12: {"up": True, "boards": 4, "pct": 0.10},
+        },
+    }
+    for offset in climax_day_offsets:
+        for i in range(6):
+            specs[f"F{offset}_{i}"] = {
+                offset: {"up": True, "boards": 1, "pct": 0.10},
+            }
+    return specs
+
+
+def test_osc_candidate_first_board_climax_confirms_when_above_three_boards():
+    """osc 候选连板超过 3 板且首板当天涨停 >= 7 只 (高潮) → 确认新阶段。"""
+    days = _days(date(2026, 12, 1), 14)
+    iso = [d.isoformat() for d in days]
+    specs = _osc_stage_setup(days, {9})
+    res = _run(days, specs)
+    stages = res["chains"][0]["stages"]
+    assert len(stages) == 3
+    third = stages[2]
+    assert third["leader"] == "C"
+    assert third["start"] == iso[9]
+    confirm = [e for e in res["events"] if e["date"] == iso[12] and e["event"] == "候选确认"]
+    assert len(confirm) == 1 and confirm[0]["symbol"] == "C" and confirm[0]["boards"] == "4板"
+
+
+def test_osc_candidate_second_board_climax_confirms_when_above_three_boards():
+    """osc 候选连板超过 3 板且 2 板当天涨停 >= 7 只 (高潮) → 确认新阶段。"""
+    days = _days(date(2026, 12, 1), 14)
+    iso = [d.isoformat() for d in days]
+    specs = _osc_stage_setup(days, {10})
+    res = _run(days, specs)
+    stages = res["chains"][0]["stages"]
+    assert len(stages) == 3
+    assert stages[2]["leader"] == "C" and stages[2]["start"] == iso[9]
+    assert any(
+        e["date"] == iso[12] and e["event"] == "候选确认" and e["symbol"] == "C"
+        for e in res["events"]
+    )
+
+
+def test_osc_candidate_climax_requires_more_than_three_boards():
+    """三连板即使首板当天高潮也不触发新增确认条件。"""
+    days = _days(date(2026, 12, 1), 14)
+    specs = _osc_stage_setup(days, {9})
+    specs["C"].pop(12)
+    res = _run(days, specs)
+    assert all(
+        not (e["event"] == "候选确认" and e.get("symbol") == "C")
+        for e in res["events"]
+    )
+    assert len(res["chains"][0]["stages"]) == 2
+
+
+def test_osc_candidate_climax_requires_seven_limit_ups():
+    """四连板但首板/2板当天涨停仅 6 只 → 不满足高潮条件, 不确认。"""
+    days = _days(date(2026, 12, 1), 14)
+    specs = _osc_stage_setup(days, {10})
+    # 去掉 2 板日的一只额外首板, 当日题材涨停数降为 6 (C + 5 只)
+    specs.pop("F10_0")
+    res = _run(days, specs)
+    assert all(
+        not (e["event"] == "候选确认" and e.get("symbol") == "C")
+        for e in res["events"]
+    )
+    assert len(res["chains"][0]["stages"]) == 2
+
+
 def test_stage_numbering_continues_after_fade_and_new_chain():
     days = _days(date(2026, 12, 1), 12)
     iso = [d.isoformat() for d in days]
