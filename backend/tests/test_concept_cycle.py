@@ -1,8 +1,9 @@
 """题材接力周期状态机测试。
 
 覆盖: 阶段起点取龙头首板日、阶段编号全局单调递增、一日期一条记录、
-断板日启动新阶段 (卡位/补位龙启动, 个股列只显示龙头)、候选须越过 3 板才确认、
-震荡超时无新首板/旧龙头连续跌停退潮, 以及成分股口径不因概念标签切换截断连板。
+断板日启动新阶段 (卡位/补位龙启动, 个股列只显示龙头)、候选连板达到 4 板才确认晋级、
+带动性判定 (涨停家数过少不算阶段启动/龙头, 阶段起点取带动日)、震荡超时无新首板/
+旧龙头连续跌停退潮、可配置情绪与确认规则, 以及成分股口径不因概念标签切换截断连板。
 """
 from datetime import date, timedelta
 from itertools import pairwise
@@ -89,7 +90,8 @@ def _run(days: list[date], specs: dict[str, dict[int, dict]], **overrides):
         is_leader_tab=False,
         cycle_window=10,
         leader_min_boards=3,
-        relay_min_boards=3,
+        relay_min_boards=4,
+        drive_min_ups=1,
         oscillation_days=3,
         down_streak=2,
         fade_limit_downs=3,
@@ -110,7 +112,7 @@ def _row(res: dict, date_str: str) -> dict:
 
 
 def test_stage_start_first_board_monotonic_and_one_row_per_date():
-    days = _days(date(2026, 12, 1), 10)
+    days = _days(date(2026, 12, 1), 11)
     iso = [d.isoformat() for d in days]
     specs = {
         # A: D0..D2 三连板 → D3 断板
@@ -120,18 +122,20 @@ def test_stage_start_first_board_monotonic_and_one_row_per_date():
             2: {"up": True, "boards": 3, "pct": 0.10},
             3: {"pct": 0.01},
         },
-        # B: 断板日首板 → D5 三板确认接力
+        # B: 断板日首板 → D6 四板确认接力 → D7 断板
         "B": {
             3: {"up": True, "boards": 1, "pct": 0.10},
             4: {"up": True, "boards": 2, "pct": 0.10},
             5: {"up": True, "boards": 3, "pct": 0.10},
-            6: {"pct": 0.01},
+            6: {"up": True, "boards": 4, "pct": 0.10},
+            7: {"pct": 0.01},
         },
-        # C: 断板日首板 → D9 三板确认 (窗口结束仍在观察期)
+        # C: 断板日首板 → D10 四板确认 (窗口结束仍保持进行中)
         "C": {
-            6: {"up": True, "boards": 1, "pct": 0.10},
-            7: {"up": True, "boards": 2, "pct": 0.10},
-            8: {"up": True, "boards": 3, "pct": 0.10},
+            7: {"up": True, "boards": 1, "pct": 0.10},
+            8: {"up": True, "boards": 2, "pct": 0.10},
+            9: {"up": True, "boards": 3, "pct": 0.10},
+            10: {"up": True, "boards": 4, "pct": 0.10},
         },
     }
     res = _run(days, specs)
@@ -141,13 +145,13 @@ def test_stage_start_first_board_monotonic_and_one_row_per_date():
     # 阶段只能增长
     stages = [e["stage"] for e in res["events"]]
     assert all(a <= b for a, b in pairwise(stages))
-    assert stages == [1, 1, 1, 2, 2, 2, 3, 3, 3, 3]
+    assert stages == [1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3]
 
     stages_meta = res["chains"][0]["stages"]
     assert [(s["stage"], s["leader"], s["start"], s["end"]) for s in stages_meta] == [
         (1, "A", iso[0], iso[2]),
-        (2, "B", iso[3], iso[5]),
-        (3, "C", iso[6], iso[9]),
+        (2, "B", iso[3], iso[6]),
+        (3, "C", iso[7], iso[10]),
     ]
 
     # 阶段起点 = 龙头首板日
@@ -162,18 +166,20 @@ def test_stage_start_first_board_monotonic_and_one_row_per_date():
     assert r3["boards"] == "1板"
     assert any(s["event"] == "龙头断板" and s["symbol"] == "A" for s in r3["sub_events"])
 
-    # 连板 3 板即确认接力
-    r5 = _row(res, iso[5])
-    assert r5["event"] == "候选确认" and r5["symbol"] == "B" and r5["stage"] == 2
+    # 候选连板达到 4 板确认接力 (默认配置)
+    r6 = _row(res, iso[6])
+    assert r6["event"] == "候选确认" and r6["symbol"] == "B" and r6["stage"] == 2
+    assert r6["boards"] == "4板"
 
     # 阶段3起点 = 阶段2龙头断板日
-    r6 = _row(res, iso[6])
-    assert r6["event"] == "补位龙启动"
-    assert r6["symbol"] == "C" and r6["stage"] == 3
-    r8 = _row(res, iso[8])
-    assert r8["event"] == "候选确认" and r8["symbol"] == "C" and r8["stage"] == 3
+    r7 = _row(res, iso[7])
+    assert r7["event"] == "补位龙启动"
+    assert r7["symbol"] == "C" and r7["stage"] == 3
+    r10 = _row(res, iso[10])
+    assert r10["event"] == "候选确认" and r10["symbol"] == "C" and r10["stage"] == 3
+    assert r10["boards"] == "4板"
 
-    # 窗口结束仍处于观察期 → 保持进行中, 不误判退潮
+    # 窗口结束仍处于进行中
     assert res["chains"][0]["status"] == "进行中"
     assert stages_meta[-1]["status"] == "进行中"
 
@@ -305,8 +311,8 @@ def test_old_leader_consecutive_limit_down_fades():
 
 
 def test_osc_candidate_not_confirmed_without_strong_signal():
-    """震荡期新首板候选连板达 3 板但未超上一阶段峰值且非一字 → 只算补涨。"""
-    days = _days(date(2026, 12, 1), 14)
+    """震荡期新首板候选连板达 4 板但未超上一阶段峰值且非一字 → 只算补涨。"""
+    days = _days(date(2026, 12, 1), 13)
     iso = [d.isoformat() for d in days]
     specs = {
         "A": {
@@ -315,31 +321,33 @@ def test_osc_candidate_not_confirmed_without_strong_signal():
             2: {"up": True, "boards": 3, "pct": 0.10},
             3: {"pct": 0.01},
         },
-        # B 断板日首板 → D5 三板确认 (阶段2, 峰值3板)
+        # B 断板日首板 → D6 四板确认 (阶段2, 峰值4板), D7 断板
         "B": {
             3: {"up": True, "boards": 1, "pct": 0.10},
             4: {"up": True, "boards": 2, "pct": 0.10},
             5: {"up": True, "boards": 3, "pct": 0.10},
-            6: {"pct": 0.01},
+            6: {"up": True, "boards": 4, "pct": 0.10},
+            7: {"pct": 0.01},
         },
-        # C 断板后震荡期 D7 新首板 (非一字) → D9 三板, 未超峰值不确认
+        # C 断板后震荡期 D8 新首板 (非一字) → D11 四板, 未超峰值且非高潮不确认
         "C": {
-            7: {"up": True, "boards": 1, "pct": 0.10},
-            8: {"up": True, "boards": 2, "pct": 0.10},
-            9: {"up": True, "boards": 3, "pct": 0.10},
+            8: {"up": True, "boards": 1, "pct": 0.10},
+            9: {"up": True, "boards": 2, "pct": 0.10},
+            10: {"up": True, "boards": 3, "pct": 0.10},
+            11: {"up": True, "boards": 4, "pct": 0.10},
         },
     }
     res = _run(days, specs)
     stages = res["chains"][0]["stages"]
     assert stages[1]["leader"] == "B"
     assert stages[1]["start"] == iso[3]
-    # C 三板日不产生候选确认
+    # C 四板日不产生候选确认
     assert all(
-        not (e["date"] == iso[9] and e["event"] == "候选确认")
+        not (e["date"] == iso[11] and e["event"] == "候选确认")
         for e in res["events"]
     )
     # C 之后无新首板 → 震荡超时退潮
-    r = _row(res, iso[11])
+    r = _row(res, iso[12])
     assert r["event"] == "震荡超时无接力"
     assert r["verdict"] == "退潮"
     assert res["chains"][0]["status"] == "已退潮"
@@ -546,6 +554,7 @@ def test_non_theme_concept_limit_up_excluded_from_cycle(tmp_path):
         top_n=10,
         mappings=rules,
         excluded_concepts=set(),
+        drive_min_ups=1,
     )
     assert not res.get("error"), res
     assert res["analysis_start"] == days[2].isoformat()
@@ -614,6 +623,7 @@ def test_concept_tag_switch_resets_cycle_board_streak(tmp_path):
         top_n=10,
         mappings=[],
         excluded_concepts=set(),
+        drive_min_ups=1,
     )
     assert not res.get("error"), res
     stages = res["chains"][0]["stages"]
@@ -653,6 +663,7 @@ def test_event_reason_uses_concept_group_abnormal_reason(tmp_path):
         top_n=10,
         mappings=[],
         excluded_concepts=set(),
+        drive_min_ups=1,
     )
     assert not res.get("error"), res
     start = _row(res, days[0].isoformat())
@@ -701,6 +712,7 @@ def test_merge_refreshed_cycle_only_updates_last_stage(tmp_path):
         top_n=10,
         mappings=[],
         excluded_concepts=set(),
+        drive_min_ups=1,
     )
     old = build_cycle_analysis(repo, window_days=len(old_days), **kwargs)
     assert not old.get("error"), old
@@ -803,8 +815,457 @@ def test_daily_sentiment_thresholds_are_configurable():
 
 def test_cycle_fingerprint_changes_with_sentiment_thresholds():
     args = ("concept:机器人", 30, 3, 5, 10, [], set())
-    base = params_fingerprint(*args, {"climax_ups": 7, "extreme_ups": 15})
-    changed_climax = params_fingerprint(*args, {"climax_ups": 8, "extreme_ups": 15})
-    changed_extreme = params_fingerprint(*args, {"climax_ups": 7, "extreme_ups": 20})
-    assert base != changed_climax
-    assert base != changed_extreme
+    base = params_fingerprint(
+        *args,
+        {"climax_ups": 7, "extreme_ups": 15, "ice_point_downs": 5,
+         "osc_climax_ups": 7, "relay_min_boards": 4},
+    )
+    variants = [
+        {"climax_ups": 8, "extreme_ups": 15},
+        {"climax_ups": 7, "extreme_ups": 20},
+        {"climax_ups": 7, "extreme_ups": 15, "ice_point_downs": 6},
+        {"climax_ups": 7, "extreme_ups": 15, "osc_climax_ups": 6},
+        {"climax_ups": 7, "extreme_ups": 15, "relay_min_boards": 5},
+        {"climax_ups": 7, "extreme_ups": 15, "drive_min_ups": 4},
+    ]
+    for patch in variants:
+        assert base != params_fingerprint(*args, {**{"climax_ups": 7, "extreme_ups": 15}, **patch})
+
+
+def _sentiment_split_specs(down_count: int, *, extra_prev_up: bool = False, leader_up: bool = True):
+    """手动阶段情绪测试夹具: D4 有 down_count 只跌停, 昨日涨停今日是否半数继续可控。"""
+    days = _days(date(2026, 12, 24), 5)
+    specs: dict[str, dict[int, dict]] = {
+        "A": {
+            0: {"up": True, "boards": 1, "pct": 0.10},
+            1: {"up": True, "boards": 2, "pct": 0.10},
+            2: {"up": True, "boards": 3, "pct": 0.10},
+            3: {"up": True, "boards": 4, "pct": 0.10},
+            4: {"up": True, "boards": 5, "pct": 0.10} if leader_up else {"pct": -0.02},
+        },
+        "X": {3: {"up": True, "boards": 1, "pct": 0.10}},
+    }
+    if extra_prev_up:
+        specs["Y"] = {3: {"up": True, "boards": 1, "pct": 0.10}}
+    for i in range(down_count):
+        specs[f"D{i:02d}"] = {4: {"down": True, "pct": -0.10}}
+    return days, specs
+
+
+def test_sentiment_split_divergence_and_ice_point_rules():
+    """跌停超过阈值时: 龙头仍涨停且昨日涨停半数继续 → 分化, 否则分歧; 等于阈值 → 冰点。"""
+    days, specs = _sentiment_split_specs(6)
+    iso = [d.isoformat() for d in days]
+    stage = [{"name": "", "start": iso[0], "end": iso[4], "leader": "A"}]
+
+    def day4_label(sp: dict, **kwargs) -> str:
+        res = _run(days, sp, manual_stages=stage, **kwargs)
+        return next(r for r in res["daily"] if r["date"] == iso[4])["sentiment"]
+
+    # 昨日涨停 A/X 两只, 今日仅 A 继续涨停 (一半), 龙头 A 仍涨停, 跌停 6 > 5 → 分化
+    assert day4_label(specs) == "分化"
+    # 昨日涨停 3 只, 今日仅 1 只继续 (< 一半) → 分歧
+    days2, specs2 = _sentiment_split_specs(6, extra_prev_up=True)
+    assert days2 == days
+    assert day4_label(specs2) == "分歧"
+    # 龙头当日未涨停 → 分歧
+    _, specs_no_leader = _sentiment_split_specs(6, leader_up=False)
+    assert day4_label(specs_no_leader) == "分歧"
+    # 跌停数等于阈值 (5) → 冰点
+    _, specs_ice = _sentiment_split_specs(5)
+    assert day4_label(specs_ice) == "冰点"
+    # 阈值可配置: 冰点阈值改为 2 时, 跌停 2 → 冰点, 跌停 3 → 分化
+    _, specs_cfg_ice = _sentiment_split_specs(2)
+    _, specs_cfg_split = _sentiment_split_specs(3)
+    assert day4_label(specs_cfg_ice, ice_point_downs=2) == "冰点"
+    assert day4_label(specs_cfg_split, ice_point_downs=2) == "分化"
+
+
+def test_osc_candidate_climax_threshold_is_configurable():
+    """候选首板/2板日高潮判定阈值可配置 (默认 7, 配置为 6 后 6 只涨停即确认)。"""
+    days = _days(date(2026, 12, 1), 14)
+    iso = [d.isoformat() for d in days]
+    specs = _osc_stage_setup(days, {10})
+    specs.pop("F10_0")  # 2 板日题材涨停数降为 6
+    res_default = _run(days, specs)
+    assert all(
+        not (e["event"] == "候选确认" and e.get("symbol") == "C")
+        for e in res_default["events"]
+    )
+    res_cfg = _run(days, specs, osc_climax_ups=6)
+    assert any(
+        e["date"] == iso[12] and e["event"] == "候选确认" and e["symbol"] == "C"
+        for e in res_cfg["events"]
+    )
+    # 0 表示不要求高潮日
+    specs_no_extra = _osc_stage_setup(days, set())
+    res_off = _run(days, specs_no_extra, osc_climax_ups=0)
+    assert any(
+        e["date"] == iso[12] and e["event"] == "候选确认" and e["symbol"] == "C"
+        for e in res_off["events"]
+    )
+
+
+def test_relay_confirm_boards_is_configurable():
+    """候选确认晋级板数可配置: 默认 4 板; 改为 3 板提前确认, 改为 5 板不确认。"""
+    days = _days(date(2026, 12, 1), 8)
+    iso = [d.isoformat() for d in days]
+    specs = {
+        "A": {
+            0: {"up": True, "boards": 1, "pct": 0.10},
+            1: {"up": True, "boards": 2, "pct": 0.10},
+            2: {"up": True, "boards": 3, "pct": 0.10},
+            3: {"pct": 0.01},
+        },
+        "B": {
+            3: {"up": True, "boards": 1, "pct": 0.10},
+            4: {"up": True, "boards": 2, "pct": 0.10},
+            5: {"up": True, "boards": 3, "pct": 0.10},
+            6: {"up": True, "boards": 4, "pct": 0.10},
+            7: {"pct": 0.01},
+        },
+    }
+    def confirm_dates(**kwargs) -> list[str]:
+        res = _run(days, specs, **kwargs)
+        return [e["date"] for e in res["events"]
+                if e["event"] == "候选确认" and e.get("symbol") == "B"]
+
+    assert confirm_dates() == [iso[6]]
+    assert confirm_dates(relay_min_boards=3) == [iso[5]]
+    assert confirm_dates(relay_min_boards=5) == []
+    assert len(_run(days, specs, relay_min_boards=5)["chains"][0]["stages"]) == 1
+
+
+def test_cycle_cache_one_file_per_concept_and_overwrite(tmp_path):
+    """每个概念仅一个缓存文件: 新建/覆盖保存同一文件, 编辑/刷新按指纹可定位。"""
+    from app.services.concept_cycle import load_cycle, save_cycle
+
+    record = {
+        "tab_key": "concept:量子科技",
+        "fingerprint": "fp1",
+        "as_of": "2026-12-30",
+        "chains": [],
+    }
+    save_cycle(tmp_path, "fp1", record)
+    cache_dir = tmp_path / "concept_leader_cycle"
+    first_files = list(cache_dir.glob("*.json"))
+    assert len(first_files) == 1
+
+    save_cycle(tmp_path, "fp2", {**record, "fingerprint": "fp2", "as_of": "2026-12-31"})
+    files = list(cache_dir.glob("*.json"))
+    assert len(files) == 1 and files[0].name == first_files[0].name
+    assert load_cycle(tmp_path, "fp2", tab_key="concept:量子科技")["as_of"] == "2026-12-31"
+    # 指纹不一致视为未命中 (前端触发重建覆盖同一文件)
+    assert load_cycle(tmp_path, "fp1", tab_key="concept:量子科技") is None
+    # 仅按指纹 (编辑/刷新路径) 也能定位到概念文件
+    assert load_cycle(tmp_path, "fp2")["tab_key"] == "concept:量子科技"
+
+    save_cycle(tmp_path, "fp3", {"tab_key": "concept:机器人", "fingerprint": "fp3", "chains": []})
+    assert len(list(cache_dir.glob("*.json"))) == 2
+
+    # 非法 tab_key 不能逃出缓存目录
+    save_cycle(tmp_path, "fp4", {"tab_key": "concept:../../evil", "fingerprint": "fp4", "chains": []})
+    assert all(p.parent == cache_dir for p in cache_dir.glob("*.json"))
+
+
+def test_cycle_api_create_and_refresh_overwrite_same_cache_file(tmp_path):
+    """接口新建与刷新均覆盖同一概念缓存文件。"""
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from app.api.screener import router
+
+    all_days = _days(date(2026, 12, 1), 9)
+    old_days = all_days[:8]
+    symbols = ["000001.SZ", "000002.SZ", "000003.SZ"]
+
+    def write_day(day: date, idx: int, with_new_day: bool) -> None:
+        rows = []
+        a_boards = {0: 1, 1: 2, 2: 3}.get(idx, 0)
+        rows.append({"symbol": symbols[0], "close": 10.0 + idx * 0.1, "boards": a_boards})
+        b_boards = {3: 1, 4: 2, 5: 3, 6: 4, 7: 5}.get(idx, 0)
+        rows.append({"symbol": symbols[1], "close": 10.0 + idx * 0.1, "boards": b_boards})
+        c_boards = 1 if (with_new_day and idx == 8) else 0
+        rows.append({"symbol": symbols[2], "close": 10.0, "boards": c_boards})
+        _write_enriched(tmp_path, day, rows)
+        ext_rows: list[tuple[str, str, str, str]] = []
+        if a_boards:
+            ext_rows.append((symbols[0], "量子科技", "放量涨停", "A原因"))
+        if b_boards:
+            ext_rows.append((symbols[1], "量子科技", "放量涨停", "B原因"))
+        if c_boards:
+            ext_rows.append((symbols[2], "量子科技", "放量涨停", "C原因"))
+        if ext_rows:
+            _write_ext(tmp_path, day, ext_rows)
+
+    for idx, day in enumerate(old_days):
+        write_day(day, idx, False)
+    _write_instruments(tmp_path, {
+        symbols[0]: "龙头A", symbols[1]: "龙头B", symbols[2]: "龙头C",
+    })
+
+    app = FastAPI()
+    app.include_router(router)
+    app.state.repo = SimpleNamespace(store=SimpleNamespace(data_dir=tmp_path))
+    body = {
+        "tab_key": "concept:量子科技",
+        "window_days": 8,
+        "recent_days": 1,
+        "leader_days": 3,
+        "top_n": 10,
+        "drive_min_ups": 1,
+    }
+    with TestClient(app) as client:
+        created = client.post("/api/screener/concept-leader/cycle", json=body)
+        assert created.status_code == 200, created.text
+        fp = created.json()["fingerprint"]
+        cache_dir = tmp_path / "concept_leader_cycle"
+        files = list(cache_dir.glob("*.json"))
+        assert len(files) == 1
+        assert created.json()["window_end"] == old_days[-1].isoformat()
+
+        write_day(all_days[8], 8, True)
+        refreshed = client.post(
+            "/api/screener/concept-leader/cycle/refresh",
+            json={"fingerprint": fp, "tab_key": "concept:量子科技"},
+        )
+        assert refreshed.status_code == 200, refreshed.text
+        files_after = list(cache_dir.glob("*.json"))
+        assert len(files_after) == 1
+        assert files_after[0].name == files[0].name
+        assert refreshed.json()["window_end"] == all_days[8].isoformat()
+
+
+def _drive_scenario_specs(*, with_strong_leader: bool, relay_boards: int = 4):
+    """带动性场景夹具.
+
+    阶段1: A D0..D2 三连板, D3 断板; D3 另有 6 只跌停 (情绪分歧).
+    D4 弱势修复日: 仅 B + X 首板 (题材涨停 2 只, 无带动性).
+    D5 强势带动日: C 一字首板 (with_strong_leader) / 仅 B 二板 + 2 只跟风首板.
+    D6: 旧龙头 A 连续 2 日跌停; B 继续冲板.
+    """
+    days = _days(date(2026, 12, 1), 11)
+    specs: dict[str, dict[int, dict]] = {
+        "A": {
+            0: {"up": True, "boards": 1, "pct": 0.10},
+            1: {"up": True, "boards": 2, "pct": 0.10},
+            2: {"up": True, "boards": 3, "pct": 0.10},
+            3: {"pct": -0.02},
+            4: {"pct": -0.02},
+            5: {"down": True, "pct": -0.10},
+            6: {"down": True, "pct": -0.10},
+        },
+        # B: D4 弱势日首板; 有 C 时三板后断板 (完整高度低于 C), 否则四板
+        "B": {
+            4: {"up": True, "boards": 1, "pct": 0.10, "limit_time": "09:40"},
+            5: {"up": True, "boards": 2, "pct": 0.10},
+            6: {"up": True, "boards": 3, "pct": 0.10},
+        },
+        # X: 弱势日另一只首板, 次日断板
+        "X": {4: {"up": True, "boards": 1, "pct": 0.10}},
+    }
+    # D0 跟风首板, 保证阶段1龙头 A 首板日有带动性 (3 只涨停)
+    specs["G1"] = {0: {"up": True, "boards": 1, "pct": 0.10}}
+    specs["G2"] = {0: {"up": True, "boards": 1, "pct": 0.10}}
+    for i in range(6):
+        specs[f"DOWN{i}"] = {3: {"down": True, "pct": -0.10}}
+    # D5 带动日: B 二板 + F1/F2 首板; with_strong_leader 时 C 一字首板并走到 4 板
+    for i in range(1, 7):
+        specs[f"F{i}"] = {5: {"up": True, "boards": 1, "pct": 0.10}}
+    if with_strong_leader:
+        specs["B"][7] = {"pct": 0.01}
+        specs["C"] = {
+            5: {"up": True, "boards": 1, "pct": 0.10, "limit_time": "09:40"},
+            6: {"up": True, "boards": 2, "pct": 0.10, "limit_time": "09:40"},
+            7: {"up": True, "boards": 3, "pct": 0.10, "limit_time": "09:40"},
+            8: {"up": True, "boards": 4, "pct": 0.10, "limit_time": "09:40"},
+            9: {"pct": 0.01},
+        }
+    else:
+        specs["B"][7] = {"up": True, "boards": 4, "pct": 0.10}
+        specs["B"][8] = {"pct": 0.01}
+    return days, specs
+
+
+def test_weak_day_not_stage_start_and_drive_leader_chosen():
+    """弱势首板日 (涨停家数少) 不算阶段启动; 带动日走出更高连板者成为阶段龙头。"""
+    days, specs = _drive_scenario_specs(with_strong_leader=True)
+    iso = [d.isoformat() for d in days]
+    res = _run(days, specs, drive_min_ups=3)
+    stages = res["chains"][0]["stages"]
+    assert len(stages) == 2
+    assert stages[0]["leader"] == "A" and stages[0]["end"] == iso[4]
+    # D5 带动日启动阶段2, 龙头为完整连板更高的 C (4板) 而非先达标的 B
+    assert stages[1]["leader"] == "C"
+    assert stages[1]["start"] == iso[5]
+    assert stages[1]["peak_boards"] == 4
+    assert stages[1]["peak_date"] == iso[8]
+    # D3 分歧 (跌停超阈值), D4 修复且仍属阶段1
+    d3 = next(r for r in res["daily"] if r["date"] == iso[3])
+    d4 = next(r for r in res["daily"] if r["date"] == iso[4])
+    assert d3["sentiment"] == "分歧"
+    assert d4["sentiment"] == "修复"
+    assert d4["stage"] == 1
+    # D4 无启动事件; D5 为阶段2启动 (补位龙启动)
+    r4 = _row(res, iso[4])
+    assert r4["stage"] == 1 and r4["event"].startswith("震荡第")
+    r5 = _row(res, iso[5])
+    assert r5["stage"] == 2 and r5["event"] in ("补位龙启动", "卡位龙启动")
+    assert r5["symbol"] == "C" and r5["boards"] == "1板"
+    # 旧龙头 D5/D6 连续跌停不提前判退潮 (有强势候选发育)
+    assert all(e["verdict"] != "退潮" for e in res["events"])
+    assert stages[1]["status"] == "进行中"
+
+
+def test_drive_leader_waits_for_best_candidate_even_if_suboptimal_confirms_first():
+    """次优候选先达到确认板数时, 仍等待完整连板更高的最优候选确认。"""
+    days, specs = _drive_scenario_specs(with_strong_leader=True)
+    iso = [d.isoformat() for d in days]
+    res = _run(days, specs, drive_min_ups=3, relay_min_boards=3)
+    stages = res["chains"][0]["stages"]
+    assert len(stages) == 2
+    # B 在 D6 已达 3 板, 但 C 完整连板 4 板更高 → 等 C 在 D7 三板后才确认
+    assert stages[1]["leader"] == "C"
+    assert stages[1]["start"] == iso[5]
+    confirms = [e for e in res["events"] if e["event"] == "候选确认"]
+    assert len(confirms) == 1
+    assert confirms[0]["date"] == iso[7]
+    assert confirms[0]["symbol"] == "C" and confirms[0]["boards"] == "3板"
+
+
+def test_stage_start_shifts_from_weak_first_board_to_drive_day():
+    """首板日涨停家数不足 (无带动性) 时, 阶段起点顺延到其本轮首个带动日。"""
+    days, specs = _drive_scenario_specs(with_strong_leader=False)
+    iso = [d.isoformat() for d in days]
+    res = _run(days, specs, drive_min_ups=3)
+    stages = res["chains"][0]["stages"]
+    assert len(stages) == 2
+    # B 首板在 D4 (仅 2 只涨停), D5 才达到带动性下限 (B+2 只跟风)
+    assert stages[1]["leader"] == "B"
+    assert stages[1]["start"] == iso[5]
+    puts = _row(res, iso[5])
+    assert puts["event"] in ("补位龙启动", "卡位龙启动") and puts["symbol"] == "B"
+    r4 = _row(res, iso[4])
+    assert r4["stage"] == 1
+    assert next(r for r in res["daily"] if r["date"] == iso[4])["sentiment"] == "修复"
+
+
+def test_drive_min_ups_blocks_leaders_without_follower_breadth():
+    """涨停家数始终不足 drive_min_ups 的独涨标的不能开启阶段。"""
+    days = _days(date(2026, 12, 1), 7)
+    specs = {
+        "A": {
+            0: {"up": True, "boards": 1, "pct": 0.10},
+            1: {"up": True, "boards": 2, "pct": 0.10},
+            2: {"up": True, "boards": 3, "pct": 0.10},
+            3: {"up": True, "boards": 4, "pct": 0.10},
+            4: {"pct": 0.01},
+        },
+    }
+    res = _run(days, specs, drive_min_ups=3)
+    assert res["chains"] == []
+    # 提高涨停家数门槛到 2 (仍不足 3) 仍不启动; 降到 1 才按首板启动
+    assert _run(days, specs, drive_min_ups=2)["chains"] == []
+    ok = _run(days, specs, drive_min_ups=1)
+    assert ok["chains"][0]["stages"][0]["leader"] == "A"
+
+
+def test_yizi_first_board_card_takes_over_as_next_stage_leader():
+    """低位首板一字涨停且封板早于现龙头 → 直接卡位晋级, 新阶段从一字首板日起算。"""
+    days = _days(date(2026, 12, 1), 6)
+    iso = [d.isoformat() for d in days]
+    specs = {
+        "A": {
+            0: {"up": True, "boards": 1, "pct": 0.10},
+            1: {"up": True, "boards": 2, "pct": 0.10},
+            2: {"up": True, "boards": 3, "pct": 0.10},
+            3: {"up": True, "boards": 4, "pct": 0.10, "limit_time": "09:40"},
+            4: {"zhaban": True, "pct": 0.02},
+            5: {"up": True, "boards": 1, "pct": 0.10},
+        },
+        # 低位首板一字 (09:25) 早于现龙头 (09:40), 随后走 3 板
+        "C": {
+            3: {"up": True, "boards": 1, "pct": 0.10, "limit_time": "09:25"},
+            4: {"up": True, "boards": 2, "pct": 0.10, "limit_time": "09:25"},
+            5: {"up": True, "boards": 3, "pct": 0.10, "limit_time": "09:25"},
+        },
+    }
+    res = _run(days, specs)
+    stages = res["chains"][0]["stages"]
+    assert len(stages) == 2
+    st1, st2 = stages
+    assert st1["leader"] == "A" and st1["end"] == iso[2]
+    assert st1["peak_boards"] == 3 and st1["peak_date"] == iso[2]
+    assert st1["status"] == "已切换"
+    assert st2["leader"] == "C"
+    assert st2["start"] == iso[3]
+    assert st2["peak_boards"] == 3 and st2["peak_date"] == iso[5]
+    assert st2["status"] == "进行中"
+    r3 = _row(res, iso[3])
+    assert r3["stage"] == 2 and r3["event"] == "卡位龙启动"
+    assert r3["symbol"] == "C" and r3["boards"] == "1板"
+    assert all(e["stage"] == 1 for e in res["events"] if e["date"] < iso[3])
+    assert all(e["stage"] == 2 for e in res["events"] if e["date"] >= iso[3])
+
+
+def test_zhaban_red_keeps_leader_sequence_without_break():
+    """炸板收红仍按原规则视为龙头序列延续, 不判断板; 反包涨停也不被低板反超误判失领。"""
+    days = _days(date(2026, 12, 1), 6)
+    iso = [d.isoformat() for d in days]
+    specs = {
+        "A": {
+            0: {"up": True, "boards": 1, "pct": 0.10},
+            1: {"up": True, "boards": 2, "pct": 0.10},
+            2: {"up": True, "boards": 3, "pct": 0.10},
+            3: {"up": True, "boards": 4, "pct": 0.10, "limit_time": "09:40"},
+            4: {"zhaban": True, "pct": 0.02},
+            5: {"up": True, "boards": 1, "pct": 0.10, "limit_time": "09:30"},
+        },
+        "C": {
+            2: {"up": True, "boards": 1, "pct": 0.10},
+            3: {"up": True, "boards": 2, "pct": 0.10},
+            4: {"up": True, "boards": 3, "pct": 0.10},
+            5: {"up": True, "boards": 4, "pct": 0.10},
+        },
+    }
+    res = _run(days, specs)
+    stages = res["chains"][0]["stages"]
+    assert len(stages) == 1
+    st = stages[0]
+    assert st["leader"] == "A" and st["start"] == iso[0] and st["end"] == iso[5]
+    assert st["peak_boards"] == 4 and st["peak_date"] == iso[3]
+    assert st["end_kind"] == "window_end" and st["status"] == "进行中"
+    assert all(e["event"] != "龙头断板" and e["event"] != "龙头失领" for e in res["events"])
+
+
+def test_yizi_first_board_candidate_confirms_directly_after_break():
+    """龙头断板后低位首板一字直接确认晋级, 不等待 relay_min_boards 板数。"""
+    days = _days(date(2026, 12, 1), 6)
+    iso = [d.isoformat() for d in days]
+    specs = {
+        "A": {
+            0: {"up": True, "boards": 1, "pct": 0.10},
+            1: {"up": True, "boards": 2, "pct": 0.10},
+            2: {"up": True, "boards": 3, "pct": 0.10, "limit_time": "09:40"},
+            3: {"pct": -0.04},
+            4: {"pct": 0.01},
+            5: {"pct": 0.01},
+        },
+        "C": {
+            3: {"up": True, "boards": 1, "pct": 0.10, "limit_time": "09:25"},
+            4: {"up": True, "boards": 2, "pct": 0.10, "limit_time": "09:25"},
+            5: {"up": True, "boards": 3, "pct": 0.10, "limit_time": "09:25"},
+        },
+    }
+    res = _run(days, specs, relay_min_boards=4)
+    stages = res["chains"][0]["stages"]
+    assert len(stages) == 2
+    st1, st2 = stages
+    assert st1["leader"] == "A" and st1["end"] == iso[2]
+    assert st1["end_kind"] == "broken"
+    assert st2["leader"] == "C" and st2["start"] == iso[3]
+    assert st2["status"] == "进行中"
+    r3 = _row(res, iso[3])
+    assert r3["stage"] == 2 and r3["event"] == "补位龙启动"
+    assert r3["symbol"] == "C" and r3["boards"] == "1板"
+    assert any(s["event"] == "龙头断板" and s["symbol"] == "A" for s in r3["sub_events"])

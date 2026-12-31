@@ -1,4 +1,5 @@
 import type {
+  ConceptCycleConfig,
   ConceptCycleMember,
   ConceptCycleRole,
   ConceptCycleStage,
@@ -19,6 +20,35 @@ const STAGE_COLORS = [
   '244, 114, 182',  // 粉
   '129, 140, 248',  // 靛蓝
 ] as const
+
+/** 情绪周期算法默认配置 (与后端默认值一致) */
+export const DEFAULT_CYCLE_CONFIG: ConceptCycleConfig = {
+  climaxUps: 7,
+  extremeUps: 15,
+  icePointDowns: 5,
+  oscClimaxUps: 7,
+  relayMinBoards: 4,
+}
+
+function clampCycleInt(v: unknown, lo: number, hi: number, fallback: number): number {
+  const n = Number(v)
+  if (!Number.isFinite(n)) return fallback
+  return Math.max(lo, Math.min(hi, Math.round(n)))
+}
+
+/** 规范化缓存的算法配置: 缺字段/非法值回退默认值, 保证极致阈值大于高潮阈值 */
+export function normalizeCycleConfig(raw?: Partial<ConceptCycleConfig> | null): ConceptCycleConfig {
+  const climaxUps = clampCycleInt(raw?.climaxUps, 1, 500, DEFAULT_CYCLE_CONFIG.climaxUps)
+  let extremeUps = clampCycleInt(raw?.extremeUps, 2, 500, DEFAULT_CYCLE_CONFIG.extremeUps)
+  if (extremeUps <= climaxUps) extremeUps = Math.min(500, climaxUps + 1)
+  return {
+    climaxUps,
+    extremeUps,
+    icePointDowns: clampCycleInt(raw?.icePointDowns, 1, 30, DEFAULT_CYCLE_CONFIG.icePointDowns),
+    oscClimaxUps: clampCycleInt(raw?.oscClimaxUps, 0, 500, DEFAULT_CYCLE_CONFIG.oscClimaxUps),
+    relayMinBoards: clampCycleInt(raw?.relayMinBoards, 1, 10, DEFAULT_CYCLE_CONFIG.relayMinBoards),
+  }
+}
 
 const ROLE_TYPES = new Set<string>([
   'leader', 'trend', 'aux', 'rear', 'follow', 'patch_leader', 'patch', 'misc',

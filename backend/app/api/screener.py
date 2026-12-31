@@ -2205,11 +2205,14 @@ def _cycle_params_dict(
     extreme_ups: int = 15,
     yizi_min: int = 3,
     fade_neg_days: int = 2,
+    osc_climax_ups: int = 7,
+    drive_min_ups: int = 3,
 ) -> dict[str, Any]:
     return {
         "cycle_window": max(1, min(30, cycle_window)),
         "leader_min_boards": max(1, min(10, leader_min_boards)),
         "relay_min_boards": max(1, min(10, relay_min_boards)),
+        "drive_min_ups": max(1, min(20, drive_min_ups)),
         "oscillation_days": max(1, min(30, oscillation_days)),
         "down_streak": max(1, min(10, down_streak)),
         "fade_limit_downs": max(1, min(20, fade_limit_downs)),
@@ -2227,6 +2230,7 @@ def _cycle_params_dict(
         "climax_ratio": max(0.1, min(1.0, climax_ratio)),
         "climax_ups": max(1, min(500, climax_ups)),
         "extreme_ups": max(2, min(500, extreme_ups)),
+        "osc_climax_ups": max(0, min(500, osc_climax_ups)),
         "yizi_min": max(1, min(10, yizi_min)),
         "fade_neg_days": max(1, min(10, fade_neg_days)),
     }
@@ -2262,7 +2266,8 @@ def concept_leader_cycle_get(
     stock_mappings: str | None = Query(None),
     cycle_window: int = Query(10, ge=1, le=30),
     leader_min_boards: int = Query(3, ge=1, le=10),
-    relay_min_boards: int = Query(3, ge=1, le=10),
+    relay_min_boards: int = Query(4, ge=1, le=10, description="候选连板达到该板数确认晋级龙头"),
+    drive_min_ups: int = Query(3, ge=1, le=20, description="带动性判定: 当日题材涨停家数下限"),
     oscillation_days: int = Query(3, ge=1, le=30),
     down_streak: int = Query(2, ge=1, le=10),
     fade_limit_downs: int = Query(3, ge=1, le=20),
@@ -2280,6 +2285,7 @@ def concept_leader_cycle_get(
     climax_ratio: float = Query(0.5, ge=0.1, le=1.0),
     climax_ups: int = Query(7, ge=1, le=500, description="涨停家数达到该值判定高潮"),
     extreme_ups: int = Query(15, ge=2, le=500, description="涨停家数达到该值判定极致"),
+    osc_climax_ups: int = Query(7, ge=0, le=500, description="候选首板/2板日高潮判定涨停家数下限 (0=不要求)"),
     yizi_min: int = Query(3, ge=1, le=10),
     fade_neg_days: int = Query(2, ge=1, le=10),
     manual_stages: str | None = Query(None, description="手动阶段划分 JSON: [{name,start,end,leader}]"),
@@ -2317,12 +2323,15 @@ def concept_leader_cycle_get(
         divergence_min_downs, fade_member_ratio, divergence_break_ratio,
         divergence_down_ratio, trend_mcap, trend_min_boards, aux_count,
         aux_min_ret, follow_days, ice_point_downs, climax_ratio, climax_ups,
-        extreme_ups, yizi_min, fade_neg_days,
+        extreme_ups, yizi_min, fade_neg_days, osc_climax_ups, drive_min_ups,
     )
     if cycle["extreme_ups"] <= cycle["climax_ups"]:
         raise HTTPException(status_code=400, detail="极致阈值必须大于高潮阈值")
     fp = _concept_cycle_fingerprint(params, cycle)
-    record = concept_cycle.load_cycle(request.app.state.repo.store.data_dir, fp)
+    # 每个概念一个缓存文件: 读取该概念文件并校验指纹, 不匹配视为未命中
+    record = concept_cycle.load_cycle(
+        request.app.state.repo.store.data_dir, fp, tab_key=params["tab_key"],
+    )
     if record is None:
         return {"found": False, "fingerprint": fp}
     return {"found": True, "fingerprint": fp, **record}
@@ -2341,7 +2350,8 @@ class ConceptLeaderCycleRequest(BaseModel):
     stock_mappings: list[dict[str, Any]] | None = None
     cycle_window: int = 10
     leader_min_boards: int = 3
-    relay_min_boards: int = 3
+    relay_min_boards: int = 4
+    drive_min_ups: int = 3
     oscillation_days: int = 3
     down_streak: int = 2
     fade_limit_downs: int = 3
@@ -2359,6 +2369,7 @@ class ConceptLeaderCycleRequest(BaseModel):
     climax_ratio: float = 0.5
     climax_ups: int = 7
     extreme_ups: int = 15
+    osc_climax_ups: int = 7
     yizi_min: int = 3
     fade_neg_days: int = 2
     leader_overrides: list[dict[str, Any]] | None = None
@@ -2394,7 +2405,7 @@ def concept_leader_cycle_post(request: Request, req: ConceptLeaderCycleRequest):
         req.divergence_down_ratio, req.trend_mcap, req.trend_min_boards,
         req.aux_count, req.aux_min_ret, req.follow_days, req.ice_point_downs,
         req.climax_ratio, req.climax_ups, req.extreme_ups, req.yizi_min,
-        req.fade_neg_days,
+        req.fade_neg_days, req.osc_climax_ups, req.drive_min_ups,
     )
     if cycle["extreme_ups"] <= cycle["climax_ups"]:
         raise HTTPException(status_code=400, detail="极致阈值必须大于高潮阈值")
@@ -2533,6 +2544,7 @@ class ConceptCycleEditRequest(BaseModel):
     """接力周期手动编辑: 角色标记 / 事件字段, 直接改写已缓存记录。"""
 
     fingerprint: str
+    tab_key: str | None = None
     member_role: dict[str, Any] | None = None
     event_edits: list[dict[str, Any]] | None = None
 
@@ -2551,7 +2563,7 @@ def concept_leader_cycle_edit(request: Request, req: ConceptCycleEditRequest):
     if not fp:
         raise HTTPException(status_code=400, detail="fingerprint 不能为空")
     data_dir = request.app.state.repo.store.data_dir
-    record = concept_cycle.load_cycle(data_dir, fp)
+    record = concept_cycle.load_cycle(data_dir, fp, tab_key=req.tab_key)
     if record is None:
         raise HTTPException(status_code=404, detail="周期分析不存在或已过期, 请重新分析")
     if not concept_cycle.apply_cycle_edits(
@@ -2566,6 +2578,7 @@ class ConceptCycleRefreshRequest(BaseModel):
     """接力周期刷新: 将新增交易日并入最后一个阶段并重新判定。"""
 
     fingerprint: str
+    tab_key: str | None = None
 
 
 @router.post("/concept-leader/cycle/refresh")
@@ -2588,7 +2601,7 @@ def concept_leader_cycle_refresh(request: Request, req: ConceptCycleRefreshReque
         raise HTTPException(status_code=400, detail="fingerprint 不能为空")
     repo = request.app.state.repo
     data_dir = repo.store.data_dir
-    old = concept_cycle.load_cycle(data_dir, fp)
+    old = concept_cycle.load_cycle(data_dir, fp, tab_key=req.tab_key)
     if old is None:
         raise HTTPException(status_code=404, detail="周期分析不存在或已过期, 请重新分析")
 
@@ -2608,6 +2621,8 @@ def concept_leader_cycle_refresh(request: Request, req: ConceptCycleRefreshReque
     # 兼容旧缓存: 补齐后来新增的情绪判定阈值默认值
     saved_cycle.setdefault("climax_ups", 7)
     saved_cycle.setdefault("extreme_ups", 15)
+    saved_cycle.setdefault("osc_climax_ups", 7)
+    saved_cycle.setdefault("drive_min_ups", 3)
     fresh = _build_cycle_record(
         repo,
         tab_key=str(old.get("tab_key") or saved.get("tab_key") or ""),

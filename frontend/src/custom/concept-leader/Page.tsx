@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { ArrowDown, ArrowUp, ArrowUpDown, Crown, Flame, Plus, RefreshCw, Repeat, Settings2, X } from 'lucide-react'
+import { ArrowDown, ArrowUp, ArrowUpDown, Crown, Filter, Flame, Plus, RefreshCw, Repeat, Settings2, X } from 'lucide-react'
 import { PageHeader } from '@/components/PageHeader'
 import { EmptyState } from '@/components/EmptyState'
 import { ErrorState } from '@/components/ErrorState'
@@ -8,6 +8,7 @@ import { Modal } from '@/components/Modal'
 import { StockPreviewDialog } from '@/components/StockPreviewDialog'
 import {
   api,
+  type ConceptCycleConfig,
   type ConceptCycleStageSetting,
   type ConceptLeaderCell,
   type ConceptLeaderCycleAnalysis,
@@ -27,7 +28,7 @@ import { toNavItems, type NavItem } from '@/lib/listNav'
 import { AiAnalysisDialog } from './AiAnalysisDialog'
 import { CycleDialog } from './CycleDialog'
 import { CycleSettingsDialog, type CycleMode } from './CycleSettingsDialog'
-import { buildCycleDecorations, cycleStagesToSettings, getLatestCycleStatus, sentimentColorClass } from './cycleView'
+import { buildCycleDecorations, cycleStagesToSettings, getLatestCycleStatus, normalizeCycleConfig, sentimentColorClass } from './cycleView'
 import {
   BOARD_FILTER_TABS,
   DEFAULT_BOARD_FILTER_KEYS,
@@ -925,6 +926,7 @@ function LeaderTable({
 }) {
   const [sortSpecs, setSortSpecs] = useState<SortSpec[]>([])
   const [filterDay, setFilterDay] = useState<string | null>(null)
+  const [onlyTagged, setOnlyTagged] = useState(false)
   if (!tab) return null
   const isLeader = tab.kind === 'leader'
   const groupName = isLeader ? undefined : tab.label
@@ -965,13 +967,17 @@ function LeaderTable({
     return keepByCount || keepByRecent
   })
   const boardRows = configRows.filter(stock => matchesBoardFilters(stock.symbol, stock.name, boardKeys))
+  // 名称表头筛选: 只展示打了情绪周期标签的股票 (各阶段龙头)
+  const taggedRows = onlyTagged
+    ? boardRows.filter(stock => (cycleDecor.badges.get(stock.symbol)?.length ?? 0) > 0)
+    : boardRows
   const filterIdx = filterDay ? tabDays.indexOf(filterDay) : -1
   const rawRows = filterIdx >= 0
-    ? boardRows.filter(stock => {
+    ? taggedRows.filter(stock => {
         const cell = stock.cells[filterIdx]
         return cell != null && typeof cell === 'object' && cellInGroup(cell, groupName)
       })
-    : boardRows
+    : taggedRows
   const rows = sortStocks(rawRows, sortSpecs)
   const navList = toNavItems(rows)
   const fixedTh = 'sticky top-0 z-40 h-9 whitespace-nowrap border-b border-border bg-elevated px-2 text-[11px] font-medium text-muted'
@@ -1059,6 +1065,18 @@ function LeaderTable({
               </button>
             </div>
           )}
+          {onlyTagged && (
+            <div className="flex items-center gap-1 rounded-md bg-accent/10 px-2 py-0.5 text-[11px] text-accent">
+              <span>仅看阶段龙头</span>
+              <button
+                onClick={() => setOnlyTagged(false)}
+                title="清除龙头筛选"
+                className="ml-0.5 text-muted transition-colors hover:text-foreground"
+              >
+                <X className="h-3 w-3" />
+              </button>
+            </div>
+          )}
           {sortSpecs.length > 0 && (
             <div className="flex items-center gap-1 rounded-md bg-accent/10 px-2 py-0.5 text-[11px] text-accent">
               <span>排序:</span>
@@ -1078,7 +1096,7 @@ function LeaderTable({
             </div>
           )}
           <span className="text-[11px] text-muted">
-            点击表头可多列排序；点击日期列可筛选当日涨停/跌停
+            点击「名称」筛选阶段龙头；点击「日期」列可筛选当日涨停/跌停
           </span>
         </div>
       </div>
@@ -1091,7 +1109,9 @@ function LeaderTable({
                 ? '当前涨停次数/最近涨停过滤条件下没有股票'
                 : boardRows.length === 0
                   ? '当前板块/ST 过滤条件下没有股票'
-                  : `该日期（${filterDay?.replace(/-/g, '') ?? ''}）没有涨停或跌停的股票`}
+                  : onlyTagged && taggedRows.length === 0
+                    ? '当前没有打了标签的阶段龙头（请确认已启用情绪周期）'
+                    : `该日期（${filterDay?.replace(/-/g, '') ?? ''}）没有涨停或跌停的股票`}
           </div>
         ) : (
           <table className="min-w-max border-separate border-spacing-0 text-xs">
@@ -1109,7 +1129,20 @@ function LeaderTable({
                       style={colStyle(col.key)}
                       title={col.key === 'stats' ? '窗口内涨停次数 / 统计交易日数' : undefined}
                     >
-                      {sortKey ? (
+                      {col.key === 'name' ? (
+                        <button
+                          onClick={() => setOnlyTagged(v => !v)}
+                          title="点击筛选打了标签的股票（即各阶段龙头），再次点击取消"
+                          className={cn(
+                            'inline-flex w-full items-center gap-0.5 text-[11px] font-medium transition-colors',
+                            justify,
+                            onlyTagged ? 'text-accent' : 'text-muted hover:text-foreground',
+                          )}
+                        >
+                          <span>{col.label}</span>
+                          <Filter className="h-3 w-3" />
+                        </button>
+                      ) : sortKey ? (
                         <button
                           onClick={() => toggleSort(sortKey)}
                           title="点击排序：降序 → 升序 → 取消（可多列组合）"
@@ -1283,6 +1316,9 @@ export function ConceptLeader() {
   const [cycleModesMap, setCycleModesMap] = useState<Record<string, 'default' | 'custom'>>(
     () => storage.conceptLeaderCycleModes.get({}) ?? {},
   )
+  const [cycleConfigsMap, setCycleConfigsMap] = useState<Record<string, Partial<ConceptCycleConfig>>>(
+    () => storage.conceptLeaderCycleConfigs.get({}) ?? {},
+  )
   const [cycleState, setCycleState] = useState<{
     signature: string
     data: ConceptLeaderCycleAnalysis | null
@@ -1380,8 +1416,13 @@ export function ConceptLeader() {
     ? cycleModesMap[activeTab.key] ?? (activeManualStages.length ? 'custom' : 'off')
     : 'off'
   const manualStagesKey = useMemo(() => JSON.stringify(activeManualStages), [activeManualStages])
+  const activeCycleConfig = useMemo(
+    () => normalizeCycleConfig(activeTab ? cycleConfigsMap[activeTab.key] : undefined),
+    [activeTab, cycleConfigsMap],
+  )
+  const cycleConfigKey = useMemo(() => JSON.stringify(activeCycleConfig), [activeCycleConfig])
   const cycleSignature = activeTab?.key && data?.as_of && activeCycleMode !== 'off'
-    ? `${activeTab.key}|${paramsKey}|${activeCycleMode}|${manualStagesKey}|${data.as_of}`
+    ? `${activeTab.key}|${paramsKey}|${activeCycleMode}|${manualStagesKey}|${cycleConfigKey}|${data.as_of}`
     : ''
 
   useEffect(() => {
@@ -1393,7 +1434,7 @@ export function ConceptLeader() {
     const force = forceCycleRef.current
     forceCycleRef.current = false
     const manualStages = activeManualStages
-    const reqBase = { tabKey: activeTab.key, ...aiParams }
+    const reqBase = { tabKey: activeTab.key, ...aiParams, ...activeCycleConfig }
     let cancelled = false
     setCycleState(prev => ({
       signature,
@@ -1451,6 +1492,7 @@ export function ConceptLeader() {
     tabKey: string,
     mode: CycleMode,
     defs: ConceptCycleStageSetting[],
+    cfg: ConceptCycleConfig,
   ) => {
     const nextModes = { ...cycleModesMap }
     if (mode === 'off') delete nextModes[tabKey]
@@ -1464,10 +1506,14 @@ export function ConceptLeader() {
     storage.conceptLeaderCycleManualStages.set(nextStages)
     setManualStagesMap(nextStages)
 
+    const nextConfigs = { ...cycleConfigsMap, [tabKey]: normalizeCycleConfig(cfg) }
+    storage.conceptLeaderCycleConfigs.set(nextConfigs)
+    setCycleConfigsMap(nextConfigs)
+
     setCycleSettingsTab(null)
     forceCycleRef.current = mode !== 'off'
     setCycleRevision(v => v + 1)
-  }, [cycleModesMap, manualStagesMap])
+  }, [cycleModesMap, manualStagesMap, cycleConfigsMap])
 
   const settingsLeaderOptions = useMemo(() => {
     if (!cycleSettingsTab) return []
@@ -1664,7 +1710,8 @@ export function ConceptLeader() {
           manualStages={manualStagesMap[cycleSettingsTab.key] ?? []}
           autoStages={settingsAutoStages}
           leaderOptions={settingsLeaderOptions}
-          onSave={(mode, defs) => handleSaveCycleStages(cycleSettingsTab.key, mode, defs)}
+          cycleConfig={normalizeCycleConfig(cycleConfigsMap[cycleSettingsTab.key])}
+          onSave={(mode, defs, cfg) => handleSaveCycleStages(cycleSettingsTab.key, mode, defs, cfg)}
           onClose={() => setCycleSettingsTab(null)}
           onViewDetail={() => {
             const tab = cycleSettingsTab
@@ -1679,6 +1726,7 @@ export function ConceptLeader() {
           key={cycleDetailTab.key}
           tab={cycleDetailTab}
           params={aiParams}
+          cycleConfig={normalizeCycleConfig(cycleConfigsMap[cycleDetailTab.key])}
           asOf={data.as_of}
           onClose={() => {
             setCycleDetailTab(null)

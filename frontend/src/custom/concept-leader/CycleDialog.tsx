@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import { AlertCircle, ChevronDown, ChevronRight, RefreshCw, Repeat, X } from 'lucide-react'
 import {
   api,
+  type ConceptCycleConfig,
   type ConceptCycleEvent,
   type ConceptCycleMember,
   type ConceptCycleRole,
@@ -28,6 +29,8 @@ interface Props {
     excludedConcepts: string[]
     stockMappings?: ConceptLeaderStockMappingRule[]
   }
+  /** 当前分组情绪周期算法配置 (阈值/候选判定/确认板数) */
+  cycleConfig: ConceptCycleConfig
   /** 当前统计窗口结束日 (data.as_of), 与缓存 window_end 比较判断是否过期 */
   asOf: string
   onClose: () => void
@@ -125,7 +128,7 @@ function memberStatAt(
  * 打开时先读本地缓存: 命中直接展示; 未命中同步计算并落盘。
  * 顶部概览栏 + 事件表 (点击行展开该阶段成员的截止统计)。
  */
-export function CycleDialog({ tab, params, asOf, onClose }: Props) {
+export function CycleDialog({ tab, params, cycleConfig, asOf, onClose }: Props) {
   const [data, setData] = useState<ConceptLeaderCycleAnalysis | null>(null)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
@@ -148,14 +151,14 @@ export function CycleDialog({ tab, params, asOf, onClose }: Props) {
     setEditBusy(true)
     setEditError('')
     try {
-      const res = await api.conceptLeaderCycleEdit({ fingerprint: fp, ...payload })
+      const res = await api.conceptLeaderCycleEdit({ fingerprint: fp, tabKey: tab.key, ...payload })
       setData(res)
     } catch (e) {
       setEditError(e instanceof Error ? e.message : String(e))
     } finally {
       setEditBusy(false)
     }
-  }, [data?.fingerprint, editBusy])
+  }, [data?.fingerprint, editBusy, tab.key])
 
   const handleHideMisc = useCallback((v: boolean) => {
     setHideMisc(v)
@@ -169,7 +172,7 @@ export function CycleDialog({ tab, params, asOf, onClose }: Props) {
     setEditBusy(true)
     setEditError('')
     try {
-      const res = await api.conceptLeaderCycleRefresh({ fingerprint: fp })
+      const res = await api.conceptLeaderCycleRefresh({ fingerprint: fp, tabKey: tab.key })
       setData(res)
       setExpanded(null)
     } catch (e) {
@@ -177,7 +180,7 @@ export function CycleDialog({ tab, params, asOf, onClose }: Props) {
     } finally {
       setEditBusy(false)
     }
-  }, [data?.fingerprint, editBusy, loading])
+  }, [data?.fingerprint, editBusy, loading, tab.key])
 
   const requestParams = useCallback(() => ({
     tabKey: tab.key,
@@ -188,8 +191,9 @@ export function CycleDialog({ tab, params, asOf, onClose }: Props) {
     mappings: params.mappings,
     excludedConcepts: params.excludedConcepts,
     stockMappings: params.stockMappings,
+    ...cycleConfig,
     manualStages: stageDefs.length ? stageDefs : undefined,
-  }), [tab.key, params, stageDefs])
+  }), [tab.key, params, cycleConfig, stageDefs])
 
   const compute = useCallback(async (nextOsc?: number) => {
     const osc = nextOsc ?? oscDays

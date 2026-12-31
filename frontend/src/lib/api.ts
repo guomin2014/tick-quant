@@ -2008,6 +2008,20 @@ export interface ConceptCycleStageSetting {
   leader: string
 }
 
+/** 情绪周期算法配置 (情绪阈值 / 候选高潮判定 / 确认晋级板数) */
+export interface ConceptCycleConfig {
+  /** 高潮: 题材涨停家数 >= 该值 */
+  climaxUps: number
+  /** 极致: 题材涨停家数 >= 该值 */
+  extremeUps: number
+  /** 冰点: 跌停家数 >= 该值; 跌停超过该值时按 分化/分歧 判定 */
+  icePointDowns: number
+  /** 候选首板/2板日高潮判定: 涨停家数 >= 该值 (0 表示不要求) */
+  oscClimaxUps: number
+  /** 候选连板达到该板数, 确认晋级为龙头 */
+  relayMinBoards: number
+}
+
 export interface ConceptCycleSeries {
   dates: string[]
   close: (number | null)[]
@@ -4950,6 +4964,10 @@ export const api = {
     fadeLimitDowns?: number
     divergenceMinBreaks?: number
     divergenceMinDowns?: number
+    climaxUps?: number
+    extremeUps?: number
+    icePointDowns?: number
+    oscClimaxUps?: number
     manualStages?: ConceptCycleStageSetting[]
   }) => {
     const qs = new URLSearchParams()
@@ -4967,12 +4985,16 @@ export const api = {
     if (params.stockMappings?.length) qs.set('stock_mappings', JSON.stringify(params.stockMappings))
     qs.set('cycle_window', intParam(params.cycleWindow, 10))
     qs.set('leader_min_boards', intParam(params.leaderMinBoards, 3))
-    qs.set('relay_min_boards', intParam(params.relayMinBoards, 3))
+    qs.set('relay_min_boards', intParam(params.relayMinBoards, 4))
     qs.set('oscillation_days', intParam(params.oscillationDays, 3))
     qs.set('down_streak', intParam(params.downStreak, 2))
     qs.set('fade_limit_downs', intParam(params.fadeLimitDowns, 3))
     qs.set('divergence_min_breaks', intParam(params.divergenceMinBreaks, 3))
     qs.set('divergence_min_downs', intParam(params.divergenceMinDowns, 3))
+    qs.set('climax_ups', intParam(params.climaxUps, 7))
+    qs.set('extreme_ups', intParam(params.extremeUps, 15))
+    qs.set('ice_point_downs', intParam(params.icePointDowns, 5))
+    qs.set('osc_climax_ups', intParam(params.oscClimaxUps, 7))
     if (params.manualStages?.length) qs.set('manual_stages', JSON.stringify(params.manualStages))
     return request<ConceptLeaderCycleAnalysis>(`/api/screener/concept-leader/cycle?${qs.toString()}`)
   },
@@ -4995,6 +5017,10 @@ export const api = {
     fadeLimitDowns?: number
     divergenceMinBreaks?: number
     divergenceMinDowns?: number
+    climaxUps?: number
+    extremeUps?: number
+    icePointDowns?: number
+    oscClimaxUps?: number
     manualStages?: ConceptCycleStageSetting[]
   }) => {
     const intParam = (value: unknown, fallback: number) => {
@@ -5015,28 +5041,33 @@ export const api = {
         stock_mappings: params.stockMappings?.length ? params.stockMappings : null,
         cycle_window: intParam(params.cycleWindow, 10),
         leader_min_boards: intParam(params.leaderMinBoards, 3),
-        relay_min_boards: intParam(params.relayMinBoards, 3),
+        relay_min_boards: intParam(params.relayMinBoards, 4),
         oscillation_days: intParam(params.oscillationDays, 3),
         down_streak: intParam(params.downStreak, 2),
         fade_limit_downs: intParam(params.fadeLimitDowns, 3),
         divergence_min_breaks: intParam(params.divergenceMinBreaks, 3),
         divergence_min_downs: intParam(params.divergenceMinDowns, 3),
+        climax_ups: intParam(params.climaxUps, 7),
+        extreme_ups: intParam(params.extremeUps, 15),
+        ice_point_downs: intParam(params.icePointDowns, 5),
+        osc_climax_ups: intParam(params.oscClimaxUps, 7),
         manual_stages: params.manualStages?.length ? params.manualStages : null,
       }),
     })
   },
 
   /** 接力周期刷新: 将新增交易日并入最后一个阶段并重新判定龙头/情绪, 历史阶段不变 */
-  conceptLeaderCycleRefresh: (params: { fingerprint: string }) =>
+  conceptLeaderCycleRefresh: (params: { fingerprint: string; tabKey?: string }) =>
     request<ConceptLeaderCycleAnalysis>('/api/screener/concept-leader/cycle/refresh', {
       method: 'POST',
       timeoutMs: COMPUTE_REQUEST_TIMEOUT_MS,
-      body: JSON.stringify({ fingerprint: params.fingerprint }),
+      body: JSON.stringify({ fingerprint: params.fingerprint, tab_key: params.tabKey ?? null }),
     }),
 
   /** 接力周期手动编辑: 角色标记 / 事件字段, 直接改写后端已存记录 */
   conceptLeaderCycleEdit: (params: {
     fingerprint: string
+    tabKey?: string
     memberRole?: {
       chain: number
       stage: number
@@ -5056,6 +5087,7 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({
         fingerprint: params.fingerprint,
+        tab_key: params.tabKey ?? null,
         member_role: params.memberRole ?? null,
         event_edits: params.eventEdits?.length ? params.eventEdits : null,
       }),

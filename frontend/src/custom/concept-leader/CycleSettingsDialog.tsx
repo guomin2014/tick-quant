@@ -1,8 +1,9 @@
 import { useCallback, useState } from 'react'
 import { AlertCircle, Eye, Plus, Settings2, Trash2, X } from 'lucide-react'
-import type { ConceptCycleStageSetting, ConceptLeaderTab } from '@/lib/api'
+import type { ConceptCycleConfig, ConceptCycleStageSetting, ConceptLeaderTab } from '@/lib/api'
 import { Modal } from '@/components/Modal'
 import { cn } from '@/lib/cn'
+import { normalizeCycleConfig } from './cycleView'
 
 export type CycleMode = 'off' | 'default' | 'custom'
 
@@ -15,7 +16,9 @@ interface Props {
   /** 切到自定义时用于预填的阶段 (通常为当前自动划分结果) */
   autoStages: ConceptCycleStageSetting[]
   leaderOptions: { symbol: string; label: string }[]
-  onSave: (mode: CycleMode, stages: ConceptCycleStageSetting[]) => void
+  /** 当前已保存的算法配置 (情绪阈值/候选判定/确认板数) */
+  cycleConfig?: ConceptCycleConfig
+  onSave: (mode: CycleMode, stages: ConceptCycleStageSetting[], config: ConceptCycleConfig) => void
   onClose: () => void
   onViewDetail?: () => void
 }
@@ -60,6 +63,29 @@ export function validateStageDraft(raw: ConceptCycleStageSetting[]): {
   return { stages: ordered, error: '' }
 }
 
+/** 校验算法配置: 整数范围与 极致阈值 > 高潮阈值 */
+export function validateCycleConfig(cfg: ConceptCycleConfig): string {
+  if (!Number.isInteger(cfg.climaxUps) || cfg.climaxUps < 1 || cfg.climaxUps > 500) {
+    return '配置一: 高潮涨停家数必须为 1~500 的整数'
+  }
+  if (!Number.isInteger(cfg.extremeUps) || cfg.extremeUps < 2 || cfg.extremeUps > 500) {
+    return '配置一: 极致涨停家数必须为 2~500 的整数'
+  }
+  if (cfg.extremeUps <= cfg.climaxUps) {
+    return '配置一: 极致涨停家数必须大于高潮涨停家数'
+  }
+  if (!Number.isInteger(cfg.icePointDowns) || cfg.icePointDowns < 1 || cfg.icePointDowns > 30) {
+    return '配置一: 冰点跌停家数必须为 1~30 的整数'
+  }
+  if (!Number.isInteger(cfg.oscClimaxUps) || cfg.oscClimaxUps < 0 || cfg.oscClimaxUps > 500) {
+    return '配置二: 候选首板/2板日高潮涨停家数必须为 0~500 的整数'
+  }
+  if (!Number.isInteger(cfg.relayMinBoards) || cfg.relayMinBoards < 1 || cfg.relayMinBoards > 10) {
+    return '配置三: 候选确认连板数必须为 1~10 的整数'
+  }
+  return ''
+}
+
 /**
  * 情绪周期设置弹窗: 不设置 (默认, 列表不展示周期信息) / 默认值 (算法自动生成各阶段) / 自定义。
  * 保存后由页面持久化并按新口径重建周期结果。
@@ -70,6 +96,7 @@ export function CycleSettingsDialog({
   manualStages,
   autoStages,
   leaderOptions,
+  cycleConfig,
   onSave,
   onClose,
   onViewDetail,
@@ -80,6 +107,7 @@ export function CycleSettingsDialog({
       ? manualStages.map(r => ({ ...r }))
       : [],
   )
+  const [cfg, setCfg] = useState<ConceptCycleConfig>(() => normalizeCycleConfig(cycleConfig))
   const [error, setError] = useState('')
 
   const switchMode = useCallback((next: CycleMode) => {
@@ -106,13 +134,22 @@ export function CycleSettingsDialog({
     setRows(prev => prev.map((r, i) => (i === idx ? { ...r, ...patch } : r)))
   }, [])
 
+  const updateCfg = useCallback((patch: Partial<ConceptCycleConfig>) => {
+    setCfg(prev => ({ ...prev, ...patch }))
+  }, [])
+
   const handleSave = useCallback(() => {
+    const cfgErr = validateCycleConfig(cfg)
+    if (cfgErr) {
+      setError(cfgErr)
+      return
+    }
     if (mode === 'off') {
-      onSave('off', [])
+      onSave('off', [], cfg)
       return
     }
     if (mode === 'default') {
-      onSave('default', [])
+      onSave('default', [], cfg)
       return
     }
     const { stages, error: err } = validateStageDraft(rows)
@@ -121,8 +158,8 @@ export function CycleSettingsDialog({
       return
     }
     setError('')
-    onSave('custom', stages)
-  }, [mode, onSave, rows])
+    onSave('custom', stages, cfg)
+  }, [cfg, mode, onSave, rows])
 
   return (
     <Modal
@@ -217,6 +254,84 @@ export function CycleSettingsDialog({
               </span>
             </span>
           </label>
+        </div>
+
+        <div className="mt-3 grid gap-2 rounded-lg border border-border/70 bg-elevated/20 p-3 text-[11px]">
+          <div className="text-[12px] font-medium text-foreground">算法配置</div>
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-muted">
+            <span className="font-medium text-foreground/90">配置一 · 情绪</span>
+            <label className="flex items-center gap-1">
+              高潮：涨停家数 ≥
+              <input
+                aria-label="高潮涨停家数"
+                type="number"
+                min={1}
+                max={500}
+                value={cfg.climaxUps}
+                onChange={e => updateCfg({ climaxUps: Number(e.target.value) })}
+                className={cn(INPUT_CLS, '!w-16 px-1 text-center')}
+              />
+            </label>
+            <label className="flex items-center gap-1">
+              极致：涨停家数 ≥
+              <input
+                aria-label="极致涨停家数"
+                type="number"
+                min={2}
+                max={500}
+                value={cfg.extremeUps}
+                onChange={e => updateCfg({ extremeUps: Number(e.target.value) })}
+                className={cn(INPUT_CLS, '!w-16 px-1 text-center')}
+              />
+            </label>
+            <label className="flex items-center gap-1">
+              冰点：跌停家数 ≥
+              <input
+                aria-label="冰点跌停家数"
+                type="number"
+                min={1}
+                max={30}
+                value={cfg.icePointDowns}
+                onChange={e => updateCfg({ icePointDowns: Number(e.target.value) })}
+                className={cn(INPUT_CLS, '!w-16 px-1 text-center')}
+              />
+            </label>
+          </div>
+          <p className="text-[10px] leading-4 text-muted/80">
+            跌停家数超过冰点阈值时：龙头当日仍涨停，且昨日涨停个股今日有一半继续涨停 → 分化；否则 → 分歧。跌停家数等于阈值 → 冰点。
+          </p>
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-muted">
+            <span className="font-medium text-foreground/90">配置二 · 候选首板/2板日高潮判定</span>
+            <label className="flex items-center gap-1">
+              涨停家数 ≥
+              <input
+                aria-label="候选首板/2板日高潮涨停家数"
+                type="number"
+                min={0}
+                max={500}
+                value={cfg.oscClimaxUps}
+                onChange={e => updateCfg({ oscClimaxUps: Number(e.target.value) })}
+                className={cn(INPUT_CLS, '!w-16 px-1 text-center')}
+              />
+              <span className="text-[10px] text-muted/70">（0 表示不要求高潮日）</span>
+            </label>
+          </div>
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-muted">
+            <span className="font-medium text-foreground/90">配置三 · 候选确认</span>
+            <label className="flex items-center gap-1">
+              候选连板达到
+              <input
+                aria-label="候选确认连板数"
+                type="number"
+                min={1}
+                max={10}
+                value={cfg.relayMinBoards}
+                onChange={e => updateCfg({ relayMinBoards: Number(e.target.value) })}
+                className={cn(INPUT_CLS, '!w-16 px-1 text-center')}
+              />
+              板，则确认晋级为龙头
+            </label>
+          </div>
         </div>
 
         {mode === 'off' ? (

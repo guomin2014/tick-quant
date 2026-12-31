@@ -1,5 +1,5 @@
 import type { EntryFilters, MarketFilterSource } from './entryFilterTypes'
-import type { BacktestPriceBasis, ConceptCycleStageSetting } from './api'
+import type { BacktestPriceBasis, ConceptCycleConfig, ConceptCycleStageSetting } from './api'
 import type { DailyMarkerStyle } from './chart-types'
 
 /**
@@ -218,6 +218,8 @@ export const storage = {
   conceptLeaderCycleManualStages: kv<Record<string, ConceptCycleStageSetting[]>>('concept-leader-cycle-manual-stages'),
   /** 各分组情绪周期模式: 未记录的 key 视为不设置(off) */
   conceptLeaderCycleModes: kv<Record<string, 'default' | 'custom'>>('concept-leader-cycle-modes'),
+  /** 各分组情绪周期算法配置: 未记录的 key 使用默认阈值 */
+  conceptLeaderCycleConfigs: kv<Record<string, Partial<ConceptCycleConfig>>>('concept-leader-cycle-configs'),
 
   /** 策略创建草稿（新建专用） */
   strategyDraft: kv<{ name: string; description: string; direction: string; style?: string; rules: string; code: string; step: number; strategyId: string; source?: 'ai' | 'custom' } | null>('strategy-draft'),

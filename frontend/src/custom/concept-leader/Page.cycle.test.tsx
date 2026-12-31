@@ -35,7 +35,7 @@ const leaderResult = {
       key: 'concept:测试',
       label: '测试',
       kind: 'concept',
-      symbols: ['000001.SZ', '000002.SZ'],
+      symbols: ['000001.SZ', '000002.SZ', '000003.SZ'],
       appear_days: 3,
       start_date: '2026-12-01',
       recent3: true,
@@ -60,6 +60,15 @@ const leaderResult = {
         null,
       ],
       limit_count: 1, max_streak: 1, ret_5d: 0.05, ret_10d: 0.08, ret_20d: 0.1,
+    },
+    '000003.SZ': {
+      symbol: '000003.SZ', code: '000003', name: '杂毛C',
+      cells: [
+        null,
+        { type: '放量', concepts: ['测试'], groups: ['测试'], pct: 0.1 },
+        null,
+      ],
+      limit_count: 1, max_streak: 1, ret_5d: 0.02, ret_10d: 0.03, ret_20d: 0.04,
     },
   },
 }
@@ -221,6 +230,11 @@ it('情绪周期按钮打开设置弹窗, 自定义阶段保存后持久化并�
   expect(host.querySelector('#concept-leader-cycle-settings-title')).toBeNull()
   expect(api.conceptLeaderCycleAnalyze).toHaveBeenCalledWith(expect.objectContaining({
     tabKey: 'concept:测试',
+    climaxUps: 7,
+    extremeUps: 15,
+    icePointDowns: 5,
+    oscClimaxUps: 7,
+    relayMinBoards: 4,
     manualStages: expect.arrayContaining([
       expect.objectContaining({ start: '2026-12-01', end: '2026-12-02' }),
       expect.objectContaining({ start: '2026-12-03', end: '2026-12-03' }),
@@ -253,4 +267,67 @@ it('设置弹窗选择不设置后保存, 清除配置且不再请求周期接�
   await settle()
   expect(vi.mocked(api.conceptLeaderCycleGet).mock.calls.length).toBe(callsAfterClear)
   expect(host.textContent).not.toContain('阶段一·连板')
+})
+
+it('点击名称表头筛选打了标签的阶段龙头, 再次点击取消', async () => {
+  await mount(() => {
+    localStorage.setItem('concept-leader-cycle-modes', JSON.stringify({ 'concept:测试': 'default' }))
+  })
+  const bodyRows = () => [...host.querySelectorAll('tbody tr')]
+  expect(bodyRows()).toHaveLength(3)
+  const nameBtn = [...host.querySelectorAll<HTMLButtonElement>('th button')]
+    .find(b => b.textContent?.trim() === '名称')!
+  expect(nameBtn).toBeTruthy()
+  await act(async () => nameBtn.click())
+  expect(bodyRows()).toHaveLength(2)
+  expect(host.textContent).toContain('龙头A')
+  expect(host.textContent).toContain('辅助B')
+  expect(host.textContent).not.toContain('杂毛C')
+  expect(host.textContent).toContain('仅看阶段龙头')
+  await act(async () => nameBtn.click())
+  expect(bodyRows()).toHaveLength(3)
+  expect(host.textContent).toContain('杂毛C')
+})
+
+it('设置弹窗修改算法配置后保存, 持久化并按新配置重建', async () => {
+  await mount(() => {
+    localStorage.setItem('concept-leader-cycle-modes', JSON.stringify({ 'concept:测试': 'default' }))
+  })
+  const trigger = [...host.querySelectorAll<HTMLButtonElement>('button')]
+    .find(b => b.textContent?.trim() === '情绪周期')!
+  await act(async () => trigger.click())
+  const dialog = host.querySelector('[role="dialog"]')!
+  const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
+  const setInput = async (name: string, value: string) => {
+    const el = dialog.querySelector<HTMLInputElement>(`input[aria-label="${name}"]`)!
+    await act(async () => {
+      setter.call(el, value)
+      el.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+  }
+  await setInput('高潮涨停家数', '8')
+  await setInput('极致涨停家数', '18')
+  await setInput('冰点跌停家数', '6')
+  await setInput('候选首板/2板日高潮涨停家数', '9')
+  await setInput('候选确认连板数', '5')
+  const save = [...dialog.querySelectorAll<HTMLButtonElement>('button')]
+    .find(b => b.textContent?.includes('保存并重建'))!
+  await act(async () => save.click())
+  await settle()
+  expect(api.conceptLeaderCycleAnalyze).toHaveBeenLastCalledWith(expect.objectContaining({
+    tabKey: 'concept:测试',
+    climaxUps: 8,
+    extremeUps: 18,
+    icePointDowns: 6,
+    oscClimaxUps: 9,
+    relayMinBoards: 5,
+  }))
+  const stored = JSON.parse(localStorage.getItem('concept-leader-cycle-configs')!)
+  expect(stored['concept:测试']).toEqual({
+    climaxUps: 8,
+    extremeUps: 18,
+    icePointDowns: 6,
+    oscClimaxUps: 9,
+    relayMinBoards: 5,
+  })
 })
