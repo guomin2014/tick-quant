@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { ArrowDown, ArrowUp, ArrowUpDown, Crown, Filter, Flame, Plus, RefreshCw, Repeat, Settings2, X } from 'lucide-react'
+import { ArrowDown, ArrowUp, ArrowUpDown, Crown, Flame, Plus, RefreshCw, Repeat, Settings2, X } from 'lucide-react'
 import { PageHeader } from '@/components/PageHeader'
 import { EmptyState } from '@/components/EmptyState'
 import { ErrorState } from '@/components/ErrorState'
@@ -956,6 +956,42 @@ function LeaderTable({
       }
       return { ...stock, cells, limit_count: limitCount, max_streak: maxStreak }
     })
+  // 每个交易日按当前分组/表格口径统计: 涨停、跌停、上涨、下跌家数
+  const dayStats = new Map<string, { limitUp: number; limitDown: number; up: number; down: number }>()
+  for (const stock of allRows) {
+    stock.cells.forEach((cell, idx) => {
+      const day = tabDays[idx]
+      if (!day || cell == null) return
+      let stat = dayStats.get(day)
+      if (!stat) {
+        stat = { limitUp: 0, limitDown: 0, up: 0, down: 0 }
+        dayStats.set(day, stat)
+      }
+      if (typeof cell === 'object') {
+        const type = String(cell.type || '')
+        if (type.includes('跌停')) {
+          stat.limitDown += 1
+          stat.down += 1
+          return
+        }
+        if (cellInGroup(cell, groupName)) {
+          stat.limitUp += 1
+          stat.up += 1
+          return
+        }
+        const pct = cell.pct
+        if (pct != null && Number.isFinite(pct)) {
+          if (pct > 0) stat.up += 1
+          else if (pct < 0) stat.down += 1
+        }
+        return
+      }
+      if (typeof cell === 'number' && Number.isFinite(cell)) {
+        if (cell > 0) stat.up += 1
+        else if (cell < 0) stat.down += 1
+      }
+    })
+  }
   // 涨停次数 / 最近涨停 过滤仅作用于概念分组 tab, 总龙头 tab 保持后端返回的完整龙头列表
   const configRows = isLeader ? allRows : allRows.filter(stock => {
     const countActive = minLimitCount > 0
@@ -1140,7 +1176,6 @@ function LeaderTable({
                           )}
                         >
                           <span>{col.label}</span>
-                          <Filter className="h-3 w-3" />
                         </button>
                       ) : sortKey ? (
                         <button
@@ -1177,6 +1212,11 @@ function LeaderTable({
                 {tabDays.map(day => {
                   const active = filterDay === day
                   const meta = cycleDecor.days.get(day)
+                  const stat = dayStats.get(day)
+                  const statTitle = stat
+                    ? `涨停（${stat.limitUp}家），跌停（${stat.limitDown}家），涨（${stat.up}家），跌（${stat.down}家）`
+                    : ''
+                  const dayTitle = [meta?.title, statTitle].filter(Boolean).join(' · ')
                   return (
                     <th
                       key={day}
@@ -1185,7 +1225,7 @@ function LeaderTable({
                         backgroundColor: 'hsl(var(--surface))',
                         backgroundImage: `linear-gradient(${meta.background}, ${meta.background})`,
                       } : undefined}
-                      title={meta ? `${meta.title} · 点击筛选当日有涨停或跌停的股票，再次点击取消` : '点击筛选当日有涨停或跌停的股票，再次点击取消'}
+                      title={dayTitle || undefined}
                       className={cn(
                         'sticky top-0 z-20 h-11 whitespace-nowrap border-b border-border px-2 text-[11px] font-medium',
                         !meta && (active ? 'bg-accent/15 text-accent' : 'bg-elevated text-muted'),

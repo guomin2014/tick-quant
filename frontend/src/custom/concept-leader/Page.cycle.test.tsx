@@ -57,7 +57,7 @@ const leaderResult = {
       cells: [
         { type: '放量', concepts: ['测试'], groups: ['测试'], pct: 0.1 },
         null,
-        null,
+        0.02,
       ],
       limit_count: 1, max_streak: 1, ret_5d: 0.05, ret_10d: 0.08, ret_20d: 0.1,
     },
@@ -66,7 +66,7 @@ const leaderResult = {
       cells: [
         null,
         { type: '放量', concepts: ['测试'], groups: ['测试'], pct: 0.1 },
-        null,
+        -0.03,
       ],
       limit_count: 1, max_streak: 1, ret_5d: 0.02, ret_10d: 0.03, ret_20d: 0.04,
     },
@@ -278,6 +278,7 @@ it('点击名称表头筛选打了标签的阶段龙头, 再次点击取消', as
   const nameBtn = [...host.querySelectorAll<HTMLButtonElement>('th button')]
     .find(b => b.textContent?.trim() === '名称')!
   expect(nameBtn).toBeTruthy()
+  expect(nameBtn.querySelector('svg')).toBeNull()
   await act(async () => nameBtn.click())
   expect(bodyRows()).toHaveLength(2)
   expect(host.textContent).toContain('龙头A')
@@ -330,4 +331,20 @@ it('设置弹窗修改算法配置后保存, 持久化并按新配置重建', as
     oscClimaxUps: 9,
     relayMinBoards: 5,
   })
+})
+
+it('日期表头提示显示当日涨停/跌停/上涨/下跌家数, 并移除点击筛选提示', async () => {
+  await mount(() => {
+    localStorage.setItem('concept-leader-cycle-modes', JSON.stringify({ 'concept:测试': 'default' }))
+  })
+  const dateHeader = (date: string) =>
+    [...host.querySelectorAll<HTMLElement>('th')].find(th => th.textContent?.includes(date))!
+  const d1 = dateHeader('20261201')
+  const d3 = dateHeader('20261203')
+  expect(d1.title).toContain('涨停（2家），跌停（0家），涨（2家），跌（0家）')
+  expect(d3.title).toContain('涨停（0家），跌停（0家），涨（1家），跌（1家）')
+  expect(d1.title).not.toContain('点击筛选当日有涨停或跌停的股票')
+  expect(d3.title).not.toContain('点击筛选当日有涨停或跌停的股票')
+  // 阶段信息仍保留在提示中
+  expect(d1.title).toContain('阶段')
 })
