@@ -7,6 +7,7 @@ import {
   type ConceptCycleStage,
   type ConceptLeaderCycleAnalysis,
   type ConceptLeaderMappingRule,
+  type ConceptLeaderStockMappingRule,
   type ConceptLeaderTab,
 } from '@/lib/api'
 import { Modal } from '@/components/Modal'
@@ -22,6 +23,7 @@ interface Props {
     topN: number
     mappings: ConceptLeaderMappingRule[]
     excludedConcepts: string[]
+    stockMappings?: ConceptLeaderStockMappingRule[]
   }
   /** 当前统计窗口结束日 (data.as_of), 与缓存 window_end 比较判断是否过期 */
   asOf: string
@@ -109,6 +111,7 @@ export function CycleDialog({ tab, params, asOf, onClose }: Props) {
     topN: params.topN,
     mappings: params.mappings,
     excludedConcepts: params.excludedConcepts,
+    stockMappings: params.stockMappings,
   }), [tab.key, params])
 
   const compute = useCallback(async (nextOsc?: number) => {

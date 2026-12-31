@@ -1810,6 +1810,19 @@ export interface ConceptLeaderMappingRule {
   end_date?: string | null
 }
 
+export interface ConceptLeaderStockMappingRule {
+  /** 标的代码 (支持 000555 或 000555.SZ) */
+  symbol: string
+  /** 标的名称 (仅前端展示用, 后端忽略) */
+  name?: string | null
+  /** 归入的分组名 */
+  to: string
+  /** 生效开始日 YYYY-MM-DD (空=不限) */
+  start_date?: string | null
+  /** 生效结束日 YYYY-MM-DD (空=不限) */
+  end_date?: string | null
+}
+
 export interface ConceptLeaderLimitCell {
   /** 涨停类型, 如「一字|缩量」「T字|放量」「放量」 */
   type: string
@@ -4723,6 +4736,7 @@ export const api = {
     topN: number
     mappings: ConceptLeaderMappingRule[]
     excludedConcepts: string[]
+    stockMappings?: ConceptLeaderStockMappingRule[]
   }) => {
     const qs = new URLSearchParams()
     const intParam = (value: unknown, fallback: number) => {
@@ -4736,6 +4750,7 @@ export const api = {
     qs.set('top_n', intParam(params.topN, 10))
     if (params.mappings.length) qs.set('mappings', JSON.stringify(params.mappings))
     if (params.excludedConcepts.length) qs.set('exclude_concepts', JSON.stringify(params.excludedConcepts))
+    if (params.stockMappings?.length) qs.set('stock_mappings', JSON.stringify(params.stockMappings))
     return request<ConceptLeaderResult>(`/api/screener/concept-leader?${qs.toString()}`)
   },
 
@@ -4748,6 +4763,7 @@ export const api = {
     topN: number
     mappings: ConceptLeaderMappingRule[]
     excludedConcepts: string[]
+    stockMappings?: ConceptLeaderStockMappingRule[]
   }) => {
     const qs = new URLSearchParams()
     const intParam = (value: unknown, fallback: number) => {
@@ -4761,6 +4777,7 @@ export const api = {
     qs.set('top_n', intParam(params.topN, 10))
     if (params.mappings.length) qs.set('mappings', JSON.stringify(params.mappings))
     if (params.excludedConcepts.length) qs.set('exclude_concepts', JSON.stringify(params.excludedConcepts))
+    if (params.stockMappings?.length) qs.set('stock_mappings', JSON.stringify(params.stockMappings))
     return request<ConceptLeaderAiAnalysis>(`/api/screener/concept-leader/ai-analysis?${qs.toString()}`)
   },
 
@@ -4773,6 +4790,7 @@ export const api = {
     topN: number
     mappings: ConceptLeaderMappingRule[]
     excludedConcepts: string[]
+    stockMappings?: ConceptLeaderStockMappingRule[]
   }): AsyncGenerator<{
     type: 'meta' | 'delta' | 'error' | 'done' | 'ping'
     tab_key?: string
@@ -4797,6 +4815,7 @@ export const api = {
         top_n: params.topN,
         mappings: params.mappings.length ? params.mappings : null,
         exclude_concepts: params.excludedConcepts.length ? params.excludedConcepts : null,
+        stock_mappings: params.stockMappings?.length ? params.stockMappings : null,
       }),
     })
     if (!res.ok) {
@@ -4837,6 +4856,7 @@ export const api = {
     topN: number
     mappings: ConceptLeaderMappingRule[]
     excludedConcepts: string[]
+    stockMappings?: ConceptLeaderStockMappingRule[]
     cycleWindow?: number
     leaderMinBoards?: number
     relayMinBoards?: number
@@ -4858,6 +4878,7 @@ export const api = {
     qs.set('top_n', intParam(params.topN, 10))
     if (params.mappings.length) qs.set('mappings', JSON.stringify(params.mappings))
     if (params.excludedConcepts.length) qs.set('exclude_concepts', JSON.stringify(params.excludedConcepts))
+    if (params.stockMappings?.length) qs.set('stock_mappings', JSON.stringify(params.stockMappings))
     qs.set('cycle_window', intParam(params.cycleWindow, 10))
     qs.set('leader_min_boards', intParam(params.leaderMinBoards, 3))
     qs.set('relay_min_boards', intParam(params.relayMinBoards, 3))
@@ -4878,6 +4899,7 @@ export const api = {
     topN: number
     mappings: ConceptLeaderMappingRule[]
     excludedConcepts: string[]
+    stockMappings?: ConceptLeaderStockMappingRule[]
     cycleWindow?: number
     leaderMinBoards?: number
     relayMinBoards?: number
@@ -4902,6 +4924,7 @@ export const api = {
         top_n: intParam(params.topN, 10),
         mappings: params.mappings.length ? params.mappings : null,
         exclude_concepts: params.excludedConcepts.length ? params.excludedConcepts : null,
+        stock_mappings: params.stockMappings?.length ? params.stockMappings : null,
         cycle_window: intParam(params.cycleWindow, 10),
         leader_min_boards: intParam(params.leaderMinBoards, 3),
         relay_min_boards: intParam(params.relayMinBoards, 3),

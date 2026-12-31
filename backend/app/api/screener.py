@@ -1965,17 +1965,23 @@ def concept_leader(
         description='分组名称映射 JSON: [{"from":"A","to":"B","start_date":"YYYY-MM-DD","end_date":"YYYY-MM-DD"}]',
     ),
     exclude_concepts: str | None = Query(None, description="过滤概念分组 JSON 数组: [\"其他概念\"]"),
+    stock_mappings: str | None = Query(
+        None,
+        description='标的分组映射 JSON: [{"symbol":"000555.SZ","to":"量子科技","start_date":"YYYY-MM-DD","end_date":"YYYY-MM-DD"}]',
+    ),
 ):
     """概念龙头: 总龙头 + 概念分组标签页 + 窗口内每日涨停/涨跌幅矩阵。"""
     from app.services.concept_leader import (
         ConceptLeaderService,
         parse_concept_mappings,
         parse_excluded_concepts,
+        parse_stock_mappings,
     )
 
     try:
         rules = parse_concept_mappings(mappings)
         excluded = parse_excluded_concepts(exclude_concepts)
+        stock_rules = parse_stock_mappings(stock_mappings)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -1990,6 +1996,7 @@ def concept_leader(
         top_n=top_n,
         mappings=rules,
         excluded_concepts=excluded,
+        stock_mappings=stock_rules,
         recent_days=recent_days,
     )
 
@@ -2003,15 +2010,21 @@ def _concept_leader_params(
     top_n: int,
     mappings: str | None,
     exclude_concepts: str | None,
+    stock_mappings: str | None = None,
 ):
     """概念龙头 AI 分析的公共参数解析; 非法输入 fail-closed 抛 400。"""
-    from app.services.concept_leader import parse_concept_mappings, parse_excluded_concepts
+    from app.services.concept_leader import (
+        parse_concept_mappings,
+        parse_excluded_concepts,
+        parse_stock_mappings,
+    )
 
     if not tab_key or not tab_key.strip():
         raise HTTPException(status_code=400, detail="tab_key 不能为空")
     try:
         rules = parse_concept_mappings(mappings)
         excluded = parse_excluded_concepts(exclude_concepts)
+        stock_rules = parse_stock_mappings(stock_mappings)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return {
@@ -2022,6 +2035,7 @@ def _concept_leader_params(
         "top_n": top_n,
         "mappings": rules,
         "excluded_concepts": excluded,
+        "stock_mappings": stock_rules,
     }
 
 
@@ -2035,6 +2049,7 @@ def concept_leader_ai_analysis_get(
     top_n: int = Query(10, ge=1, le=50),
     mappings: str | None = Query(None),
     exclude_concepts: str | None = Query(None),
+    stock_mappings: str | None = Query(None),
 ):
     """读取本地缓存的概念龙头 AI 分析; 无缓存返回 found=false。
 
@@ -2051,6 +2066,7 @@ def concept_leader_ai_analysis_get(
         top_n=top_n,
         mappings=mappings,
         exclude_concepts=exclude_concepts,
+        stock_mappings=stock_mappings,
     )
     fp = concept_leader_ai._params_fingerprint(
         params["tab_key"],
@@ -2060,6 +2076,7 @@ def concept_leader_ai_analysis_get(
         params["top_n"],
         params["mappings"],
         params["excluded_concepts"],
+        params["stock_mappings"],
     )
     record = concept_leader_ai.load_analysis(request.app.state.repo.store.data_dir, fp)
     if record is None:
@@ -2084,6 +2101,7 @@ class ConceptLeaderAiRequest(BaseModel):
     top_n: int = 10
     mappings: list[dict[str, Any]] | None = None
     exclude_concepts: list[str] | None = None
+    stock_mappings: list[dict[str, Any]] | None = None
 
 
 @router.post("/concept-leader/ai-analysis")
@@ -2100,6 +2118,7 @@ async def concept_leader_ai_analysis_post(request: Request, req: ConceptLeaderAi
     from app.services.concept_leader import (
         parse_concept_mappings,
         parse_excluded_concepts,
+        parse_stock_mappings,
     )
     from app.services.ndjson_heartbeat import with_heartbeat
 
@@ -2125,6 +2144,14 @@ async def concept_leader_ai_analysis_post(request: Request, req: ConceptLeaderAi
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    try:
+        stock_rules = parse_stock_mappings(
+            _json.dumps(req.stock_mappings, ensure_ascii=False)
+            if req.stock_mappings
+            else None
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     repo = request.app.state.repo
     quote_service = getattr(request.app.state, "quote_service", None)
@@ -2141,6 +2168,7 @@ async def concept_leader_ai_analysis_post(request: Request, req: ConceptLeaderAi
                 top_n=top_n,
                 mappings=mappings,
                 excluded_concepts=excluded,
+                stock_mappings=stock_rules,
                 quote_service=quote_service,
                 depth_service=depth_service,
             ),
@@ -2194,6 +2222,7 @@ def _concept_cycle_fingerprint(params: dict[str, Any], cycle: dict[str, int]) ->
         params["mappings"],
         params["excluded_concepts"],
         cycle,
+        params["stock_mappings"],
     )
 
 
@@ -2207,6 +2236,7 @@ def concept_leader_cycle_get(
     top_n: int = Query(10, ge=1, le=50),
     mappings: str | None = Query(None),
     exclude_concepts: str | None = Query(None),
+    stock_mappings: str | None = Query(None),
     cycle_window: int = Query(10, ge=1, le=30),
     leader_min_boards: int = Query(3, ge=1, le=10),
     relay_min_boards: int = Query(3, ge=1, le=10),
@@ -2234,6 +2264,7 @@ def concept_leader_cycle_get(
         top_n=top_n,
         mappings=mappings,
         exclude_concepts=exclude_concepts,
+        stock_mappings=stock_mappings,
     )
     cycle = _cycle_params_dict(
         cycle_window, leader_min_boards, relay_min_boards, oscillation_days,
@@ -2258,6 +2289,7 @@ class ConceptLeaderCycleRequest(BaseModel):
     top_n: int = 10
     mappings: list[dict[str, Any]] | None = None
     exclude_concepts: list[str] | None = None
+    stock_mappings: list[dict[str, Any]] | None = None
     cycle_window: int = 10
     leader_min_boards: int = 3
     relay_min_boards: int = 3
@@ -2283,6 +2315,7 @@ def concept_leader_cycle_post(request: Request, req: ConceptLeaderCycleRequest):
     from app.services.concept_leader import (
         parse_concept_mappings,
         parse_excluded_concepts,
+        parse_stock_mappings,
     )
 
     if not req.tab_key or not req.tab_key.strip():
@@ -2313,6 +2346,14 @@ def concept_leader_cycle_post(request: Request, req: ConceptLeaderCycleRequest):
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    try:
+        stock_rules = parse_stock_mappings(
+            _json.dumps(req.stock_mappings, ensure_ascii=False)
+            if req.stock_mappings
+            else None
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     repo = request.app.state.repo
     analysis = concept_cycle.build_cycle_analysis(
@@ -2324,6 +2365,7 @@ def concept_leader_cycle_post(request: Request, req: ConceptLeaderCycleRequest):
         top_n=top_n,
         mappings=mappings,
         excluded_concepts=excluded,
+        stock_mappings=stock_rules,
         **cycle,
     )
     if analysis.get("error"):
@@ -2338,6 +2380,7 @@ def concept_leader_cycle_post(request: Request, req: ConceptLeaderCycleRequest):
         "top_n": top_n,
         "mappings": mappings,
         "excluded_concepts": excluded,
+        "stock_mappings": stock_rules,
     }
     fp = _concept_cycle_fingerprint(params, cycle)
     record = {
@@ -2363,6 +2406,15 @@ def concept_leader_cycle_post(request: Request, req: ConceptLeaderCycleRequest):
                 for r in mappings
             ],
             "excluded": sorted(excluded),
+            "stock_mappings": [
+                {
+                    "symbol": r.code,
+                    "to": r.to_name,
+                    "start_date": r.start_date.isoformat() if r.start_date else None,
+                    "end_date": r.end_date.isoformat() if r.end_date else None,
+                }
+                for r in stock_rules
+            ],
             "cycle": cycle,
         },
         **{k: v for k, v in analysis.items() if k not in ("params",)},

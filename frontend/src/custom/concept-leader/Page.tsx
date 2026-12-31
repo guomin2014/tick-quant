@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { ArrowDown, ArrowUp, ArrowUpDown, Crown, Flame, Plus, RefreshCw, Repeat, Settings2, X } from 'lucide-react'
 import { PageHeader } from '@/components/PageHeader'
@@ -17,6 +17,7 @@ import {
   storage,
   type ConceptLeaderConfig,
   type ConceptLeaderMappingRule,
+  type ConceptLeaderStockMappingRule,
 } from '@/lib/storage'
 import { priceColorClass } from '@/lib/format'
 import { cn } from '@/lib/cn'
@@ -36,6 +37,7 @@ const DEFAULT_CONFIG: ConceptLeaderConfig = {
   recentDays: 3,
   leaderDays: 5,
   mappings: [],
+  stockMappings: [],
   excludedConcepts: [],
   minLimitCount: 0,
   recentLimitDays: 0,
@@ -57,6 +59,15 @@ function loadConfig(): ConceptLeaderConfig {
         end_date: m?.end_date ? String(m.end_date) : undefined,
       }))
     : []
+  const stockMappings: ConceptLeaderStockMappingRule[] = Array.isArray(raw?.stockMappings)
+    ? raw.stockMappings.map(m => ({
+        symbol: String(m?.symbol ?? ''),
+        name: m?.name ? String(m.name) : undefined,
+        to: String(m?.to ?? ''),
+        start_date: m?.start_date ? String(m.start_date) : undefined,
+        end_date: m?.end_date ? String(m.end_date) : undefined,
+      }))
+    : []
   const excludedConcepts = Array.isArray(raw?.excludedConcepts)
     ? Array.from(new Set(raw.excludedConcepts.map(x => String(x ?? '').trim()).filter(Boolean)))
     : []
@@ -66,6 +77,7 @@ function loadConfig(): ConceptLeaderConfig {
     recentDays: clampInt(raw?.recentDays, 1, 60, DEFAULT_CONFIG.recentDays),
     leaderDays: clampInt(raw?.leaderDays, 1, 60, DEFAULT_CONFIG.leaderDays),
     mappings,
+    stockMappings,
     excludedConcepts,
     minLimitCount: clampInt(raw?.minLimitCount, 0, 999, DEFAULT_CONFIG.minLimitCount),
     recentLimitDays: clampInt(raw?.recentLimitDays, 0, 250, DEFAULT_CONFIG.recentLimitDays),
@@ -96,6 +108,23 @@ function activeMappings(mappings: ConceptLeaderMappingRule[]): ConceptLeaderMapp
     const end = rule.end_date?.trim() || undefined
     if (start && end && start > end) continue
     out.push({ from, to, start_date: start, end_date: end })
+  }
+  return out
+}
+
+/** 只把完整且日期区间有效的标的映射规则发给后端 */
+function activeStockMappings(
+  rules: ConceptLeaderStockMappingRule[],
+): ConceptLeaderStockMappingRule[] {
+  const out: ConceptLeaderStockMappingRule[] = []
+  for (const rule of rules) {
+    const symbol = rule.symbol.trim()
+    const to = rule.to.trim()
+    if (!symbol || !to) continue
+    const start = rule.start_date?.trim() || undefined
+    const end = rule.end_date?.trim() || undefined
+    if (start && end && start > end) continue
+    out.push({ symbol, to, start_date: start, end_date: end })
   }
   return out
 }
@@ -299,11 +328,11 @@ function MappingEditor({
   return (
     <div className="space-y-1.5">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="text-[11px] text-muted">
-          分组名称映射
-          <span className="ml-1.5 text-muted/70">
-            在指定交易日或时间段内，把 A 概念归入 B 分组统计（开始/结束留空表示不限，单日可将起止设为同一天）；仅影响分组统计与 tab，不影响总龙头展示的真实概念
-          </span>
+        <div>
+          <div className="text-[13px] font-semibold text-foreground">分组名称映射</div>
+          <div className="mt-0.5 text-[11px] text-muted">
+            在指定交易日或时间段内，把A概念所有标的归入B概念统计（开始/结束留空表示不限，单日可将起止设为同一天）；
+          </div>
         </div>
         <button
           onClick={() => onChange([...rules, { from: '', to: '' }])}
@@ -351,6 +380,217 @@ function MappingEditor({
                 type="text"
                 placeholder="映射为"
                 aria-label="映射后的分组名"
+                value={rule.to}
+                onChange={e => updateRule(idx, { to: e.target.value })}
+                className={cn(inputCls, 'w-28')}
+              />
+              <button
+                onClick={() => onChange(rules.filter((_, i) => i !== idx))}
+                title="删除映射"
+                className="rounded-md p-1 text-muted transition-colors hover:bg-bear/10 hover:text-bear"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  )
+}
+
+/** 标的代码/名称搜索选择框: 紧凑版, 选中后显示「名称 代码」 */
+function StockRulePicker({
+  symbol,
+  name,
+  onSelect,
+  inputCls,
+}: {
+  symbol: string
+  name?: string
+  onSelect: (symbol: string, name: string) => void
+  inputCls: string
+}) {
+  const [editing, setEditing] = useState(!symbol)
+  const [query, setQuery] = useState('')
+  const [open, setOpen] = useState(false)
+  const [activeIdx, setActiveIdx] = useState(-1)
+  const ref = useRef<HTMLDivElement>(null)
+
+  const trimmed = query.trim()
+  const search = useQuery({
+    queryKey: QK.instrumentSearch(trimmed, 'stock'),
+    queryFn: () => api.instrumentSearch(trimmed, 8, 'stock'),
+    enabled: editing && trimmed.length > 0,
+    staleTime: 30_000,
+  })
+  const results = search.data?.results ?? []
+
+  useEffect(() => {
+    const handler = (e: MouseEvent) => {
+      if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false)
+    }
+    document.addEventListener('mousedown', handler)
+    return () => document.removeEventListener('mousedown', handler)
+  }, [])
+
+  const pick = (r: { symbol: string; name: string }) => {
+    onSelect(r.symbol, r.name)
+    setQuery('')
+    setOpen(false)
+    setEditing(false)
+    setActiveIdx(-1)
+  }
+
+  const handleKeyDown = (e: React.KeyboardEvent) => {
+    if (e.key === 'Escape') { setOpen(false); return }
+    if (!open || results.length === 0) {
+      if (e.key === 'Enter' && trimmed && /^\d{6}/.test(trimmed)) {
+        e.preventDefault()
+        onSelect(trimmed, '')
+        setQuery('')
+        setEditing(false)
+      }
+      return
+    }
+    if (e.key === 'ArrowDown') {
+      e.preventDefault()
+      setActiveIdx(i => Math.min(i + 1, results.length - 1))
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault()
+      setActiveIdx(i => Math.max(i - 1, -1))
+    } else if (e.key === 'Enter') {
+      e.preventDefault()
+      pick(activeIdx >= 0 ? results[activeIdx] : results[0])
+    }
+  }
+
+  if (symbol && !editing) {
+    return (
+      <button
+        type="button"
+        title="点击重新选择标的"
+        onClick={() => { setEditing(true); setQuery(''); setOpen(false) }}
+        className={cn(inputCls, 'flex items-center gap-1.5 px-2')}
+      >
+        {name && <span className="max-w-[80px] truncate text-foreground">{name}</span>}
+        <span className="font-mono text-muted">{symbol}</span>
+      </button>
+    )
+  }
+
+  return (
+    <div ref={ref} className="relative">
+      <input
+        autoFocus={editing}
+        type="text"
+        placeholder="代码/名称"
+        aria-label="标的代码或名称"
+        value={query}
+        onChange={e => { setQuery(e.target.value); setOpen(true); setActiveIdx(-1) }}
+        onFocus={() => setOpen(true)}
+        onKeyDown={handleKeyDown}
+        onBlur={() => {
+          setOpen(false)
+          if (!query.trim() && symbol) setEditing(false)
+        }}
+        className={cn(inputCls, 'w-32 font-mono')}
+      />
+      {open && trimmed && (
+        <div className="absolute left-0 top-full z-50 mt-1 max-h-56 w-64 overflow-y-auto rounded-lg border border-border bg-base shadow-xl">
+          {search.isFetching ? (
+            <div className="px-3 py-2 text-[11px] text-muted">搜索中…</div>
+          ) : results.length === 0 ? (
+            <div className="px-3 py-2 text-[11px] text-muted">
+              无匹配（回车可按代码录入）
+            </div>
+          ) : (
+            results.map((r, i) => (
+              <button
+                key={r.symbol}
+                type="button"
+                onMouseDown={e => { e.preventDefault(); pick(r) }}
+                className={cn(
+                  'flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs transition-colors',
+                  i === activeIdx ? 'bg-accent/10 text-accent' : 'text-foreground hover:bg-elevated',
+                )}
+              >
+                <span className="w-[76px] shrink-0 font-mono">{r.symbol}</span>
+                <span className="truncate">{r.name}</span>
+              </button>
+            ))
+          )}
+        </div>
+      )}
+    </div>
+  )
+}
+
+function StockMappingEditor({
+  rules,
+  onChange,
+}: {
+  rules: ConceptLeaderStockMappingRule[]
+  onChange: (rules: ConceptLeaderStockMappingRule[]) => void
+}) {
+  const updateRule = (idx: number, patch: Partial<ConceptLeaderStockMappingRule>) => {
+    onChange(rules.map((r, i) => (i === idx ? { ...r, ...patch } : r)))
+  }
+  const inputCls =
+    'h-7 rounded-md border border-border bg-base px-2 text-xs text-foreground outline-none focus:border-accent/50'
+  return (
+    <div className="space-y-1.5">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <div className="text-[13px] font-semibold text-foreground">标的分组映射</div>
+          <div className="mt-0.5 text-[11px] text-muted">
+            在指定交易日或时间段内，把该股的每次涨停归入目标分组统计（日期留空表示不限；可填 000555 或 000555.SZ）
+          </div>
+        </div>
+        <button
+          onClick={() => onChange([...rules, { symbol: '', to: '', start_date: undefined, end_date: undefined }])}
+          className="inline-flex items-center gap-1 rounded-md border border-border px-2 py-1 text-[11px] text-secondary transition-colors hover:border-accent/50 hover:text-accent"
+        >
+          <Plus className="h-3 w-3" />添加映射
+        </button>
+      </div>
+      {rules.length === 0 ? (
+        <div className="text-[11px] text-muted/60">未配置标的映射规则</div>
+      ) : (
+        <div className="flex flex-wrap gap-1.5">
+          {rules.map((rule, idx) => (
+            <div
+              key={idx}
+              className="flex flex-wrap items-center gap-1 rounded-lg border border-border/70 bg-base/40 px-2 py-1"
+            >
+              <input
+                type="date"
+                aria-label="标的映射开始日期"
+                title="开始日期（留空=不限）"
+                value={rule.start_date ?? ''}
+                onChange={e => updateRule(idx, { start_date: e.target.value || undefined })}
+                className={inputCls}
+              />
+              <span className="text-[11px] text-muted">~</span>
+              <input
+                type="date"
+                aria-label="标的映射结束日期"
+                title="结束日期（留空=不限）"
+                value={rule.end_date ?? ''}
+                onChange={e => updateRule(idx, { end_date: e.target.value || undefined })}
+                className={inputCls}
+              />
+              <StockRulePicker
+                symbol={rule.symbol}
+                name={rule.name}
+                onSelect={(s, n) => updateRule(idx, { symbol: s, name: n || undefined })}
+                inputCls={inputCls}
+              />
+              <span className="text-[11px] text-muted">→</span>
+              <input
+                type="text"
+                placeholder="目标分组"
+                aria-label="目标分组名"
                 value={rule.to}
                 onChange={e => updateRule(idx, { to: e.target.value })}
                 className={cn(inputCls, 'w-28')}
@@ -427,11 +667,11 @@ function ExcludedConceptsEditor({
   }
   return (
     <div className="space-y-1.5">
-      <div className="text-[11px] text-muted">
-        过滤概念
-        <span className="ml-1.5 text-muted/70">
-          填入的概念分组不会出现在下方 tab 与统计中（按映射后的分组名精确匹配；可填多个，回车或逗号分隔）
-        </span>
+      <div>
+        <div className="text-[13px] font-semibold text-foreground">过滤概念</div>
+        <div className="mt-0.5 text-[11px] text-muted">
+          填入的概念不在页面展示（按映射后的分组名精确匹配；可填多个，回车或逗号分隔）
+        </div>
       </div>
       <div className="flex flex-wrap items-center gap-1.5 rounded-lg border border-border bg-base/40 px-2 py-1.5">
         {values.map(v => (
@@ -543,11 +783,11 @@ function ConfigDialog({
             />
           </div>
           <div className="space-y-3 border-t border-border/60 pt-3">
-            <div className="text-[11px] text-muted">
-              过滤条件
-              <span className="ml-1.5 text-muted/70">
+            <div>
+              <div className="text-[13px] font-semibold text-foreground">过滤条件</div>
+              <div className="mt-0.5 text-[11px] text-muted">
                 对所有概念分组生效（总龙头除外）；两个条件为或者关系：满足任意一个条件即显示（0=不启用该条件）
-              </span>
+              </div>
             </div>
             <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
               <InlineNumberField
@@ -578,6 +818,12 @@ function ConfigDialog({
             <MappingEditor
               rules={draft.mappings}
               onChange={mappings => setDraft(d => ({ ...d, mappings }))}
+            />
+          </div>
+          <div className="border-t border-border/60 pt-3">
+            <StockMappingEditor
+              rules={draft.stockMappings}
+              onChange={stockMappings => setDraft(d => ({ ...d, stockMappings }))}
             />
           </div>
         </div>
@@ -941,6 +1187,10 @@ export function ConceptLeader() {
   }, [])
 
   const sentMappings = useMemo(() => activeMappings(config.mappings), [config.mappings])
+  const sentStockMappings = useMemo(
+    () => activeStockMappings(config.stockMappings ?? []),
+    [config.stockMappings],
+  )
   const sentExcluded = useMemo(() => {
     const seen = new Set<string>()
     const out: string[] = []
@@ -962,7 +1212,8 @@ export function ConceptLeader() {
     topN: queryConfig.topN,
     mappings: sentMappings,
     excludedConcepts: sentExcluded,
-  }), [queryConfig, sentMappings, sentExcluded])
+    stockMappings: sentStockMappings,
+  }), [queryConfig, sentMappings, sentExcluded, sentStockMappings])
   const paramsKey = useMemo(
     () => JSON.stringify({
       windowDays: queryConfig.windowDays,
@@ -971,8 +1222,9 @@ export function ConceptLeader() {
       topN: queryConfig.topN,
       mappings: sentMappings,
       excludedConcepts: sentExcluded,
+      stockMappings: sentStockMappings,
     }),
-    [queryConfig, sentMappings, sentExcluded],
+    [queryConfig, sentMappings, sentExcluded, sentStockMappings],
   )
 
   const query = useQuery({
@@ -984,6 +1236,7 @@ export function ConceptLeader() {
       topN: queryConfig.topN,
       mappings: sentMappings,
       excludedConcepts: sentExcluded,
+      stockMappings: sentStockMappings,
     }),
     placeholderData: prev => prev,
     staleTime: 30_000,

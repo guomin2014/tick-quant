@@ -69,10 +69,11 @@ def params_fingerprint(
     mappings: list[Any],
     excluded_concepts: set[str],
     cycle_params: dict[str, int],
+    stock_mappings: list[Any] | None = None,
 ) -> str:
     payload = {
         # 状态机口径版本: 规则变更时递增, 使旧缓存自动失效
-        "logic_version": 10,
+        "logic_version": 11,
         "tab_key": tab_key,
         "window_days": window_days,
         "recent_days": recent_days,
@@ -88,6 +89,15 @@ def params_fingerprint(
             for r in mappings
         ],
         "excluded": sorted(excluded_concepts),
+        "stock_mappings": [
+            {
+                "code": r.code,
+                "to": r.to_name,
+                "start_date": r.start_date.isoformat() if r.start_date else None,
+                "end_date": r.end_date.isoformat() if r.end_date else None,
+            }
+            for r in (stock_mappings or [])
+        ],
         "cycle": cycle_params,
     }
     raw = json.dumps(payload, ensure_ascii=False, sort_keys=True)
@@ -301,6 +311,7 @@ def build_cycle_analysis(
     top_n: int,
     mappings: list[Any],
     excluded_concepts: set[str],
+    stock_mappings: list[Any] | None = None,
     cycle_window: int = 10,
     leader_min_boards: int = 3,
     relay_min_boards: int = 3,
@@ -327,6 +338,7 @@ def build_cycle_analysis(
         top_n=top_n,
         mappings=mappings,
         excluded_concepts=excluded_concepts,
+        stock_mappings=stock_mappings,
         recent_days=recent_days,
     )
     tab = next((t for t in result.get("tabs") or [] if t.get("key") == tab_key), None)
@@ -411,6 +423,28 @@ def build_cycle_analysis(
     # ---- 涨停/跌停对齐: enriched consecutive_* 是更全的口径, 需要补读 ----
     # _load_enriched 未取连板列 (减少宽度), 这里补一个轻量扫描仅取连板/跌停标记。
     _fill_limit_flags(data_dir, cal_date_objs, sym_set, series)
+
+    # ---- 标的级映射: 区间内该股涨停日的概念标签追加目标分组 (参与判定生效) ----
+    if stock_mappings:
+        sym_stock_rules: dict[str, list[Any]] = {}
+        for r in stock_mappings:
+            sym_stock_rules.setdefault(r.code, []).append(r)
+        for sym in universe:
+            code = sym.split(".")[0]
+            rules_for_sym = sym_stock_rules.get(code)
+            if not rules_for_sym:
+                continue
+            for d in cal_days:
+                cell = series[sym].get(d)
+                if not cell or not cell.get("up"):
+                    continue
+                day = date.fromisoformat(d)
+                for r in rules_for_sym:
+                    if not r.matches(code, day):
+                        continue
+                    grp = _apply_mapping(r.to_name, day, mappings or [])
+                    if grp and grp not in cell["concepts"]:
+                        cell["concepts"].append(grp)
 
     # ---- 题材参与判定: 以当日概念标签为主导 ----
     def participates(sym: str, d: str) -> bool:

@@ -4,6 +4,7 @@ import {
   api,
   friendlyStreamError,
   type ConceptLeaderMappingRule,
+  type ConceptLeaderStockMappingRule,
   type ConceptLeaderTab,
 } from '@/lib/api'
 import { MarkdownRenderer } from '@/components/financials/MarkdownRenderer'
@@ -20,6 +21,7 @@ interface Props {
     topN: number
     mappings: ConceptLeaderMappingRule[]
     excludedConcepts: string[]
+    stockMappings?: ConceptLeaderStockMappingRule[]
   }
   /** 当前统计窗口结束日 (data.as_of), 与缓存 window_end 比较判断是否过期 */
   asOf: string
@@ -54,6 +56,7 @@ export function AiAnalysisDialog({ tab, params, asOf, onClose }: Props) {
     topN: params.topN,
     mappings: params.mappings,
     excludedConcepts: params.excludedConcepts,
+    stockMappings: params.stockMappings,
   }), [tab.key, params])
 
   const runAnalysis = useCallback(async () => {

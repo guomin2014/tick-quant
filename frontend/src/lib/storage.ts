@@ -48,6 +48,17 @@ export interface ConceptLeaderMappingRule {
   end_date?: string
 }
 
+export interface ConceptLeaderStockMappingRule {
+  /** 标的代码 (支持 000555 或 000555.SZ) */
+  symbol: string
+  /** 标的名称 (仅前端展示, 不发送后端) */
+  name?: string
+  /** 归入的分组名 */
+  to: string
+  start_date?: string
+  end_date?: string
+}
+
 export interface ConceptLeaderConfig {
   topN: number
   windowDays: number
@@ -55,6 +66,8 @@ export interface ConceptLeaderConfig {
   recentDays: number
   leaderDays: number
   mappings: ConceptLeaderMappingRule[]
+  /** 标的分组映射: 指定日期区间内该股每次涨停归入目标分组 */
+  stockMappings: ConceptLeaderStockMappingRule[]
   /** 过滤概念分组名 (精确匹配, 命中后不出现在 tab 与统计中) */
   excludedConcepts: string[]
   /** 隐藏窗口内涨停次数小于该值的股票 (0=不过滤; 所有 tab 生效) */
