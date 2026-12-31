@@ -20,8 +20,8 @@
   - 每个阶段区间内每个交易日输出情绪标签 (启动/冰点/分歧/修复/极致/高潮/发酵/分化)
     及涨停/跌停数; 阶段成员按 梯队角色 (主龙/趋势龙/辅龙/后排/跟风/补涨/补涨龙/杂毛)
     分组。情绪标签阈值可配置: 涨停 >= extreme_ups 为极致, >= climax_ups 为高潮;
-    跌停 > ice_point_downs 时, 龙头当日仍涨停且昨日涨停个股有一半继续涨停判分化,
-    否则判分歧; 跌停 == ice_point_downs 判冰点。
+    跌停 > ice_point_downs 且龙头当日仍涨停时, 昨日涨停个股有一半继续涨停判分化,
+    否则判分歧; 龙头断板/跌停或跌停 == ice_point_downs 判冰点。
   - 新阶段于旧龙头断板日启动 (或新龙头首板日), 当日事件为卡位龙/补位龙启动;
     确认进入新阶段后, 观测期内事件归入新阶段且个股列只显示龙头。
   - 数据窗口结束仍未退潮/确认 → 保持进行中。
@@ -104,7 +104,7 @@ def params_fingerprint(
 ) -> str:
     payload = {
         # 状态机口径版本: 规则变更时递增, 使旧缓存自动失效
-        "logic_version": 22,
+        "logic_version": 23,
         "tab_key": tab_key,
         "window_days": window_days,
         "recent_days": recent_days,
@@ -2192,9 +2192,9 @@ def _daily_sentiment(
     标签优先级 (阈值可配置):
     - 极致: 涨停家数 >= extreme_ups;
     - 高潮: 涨停家数 >= climax_ups;
-    - 跌停家数 > ice_point_downs 时: 龙头当日仍涨停且昨日涨停个股有一半
+    - 跌停家数 > ice_point_downs 且龙头当日仍涨停时: 昨日涨停个股有一半
       继续涨停 → 分化, 否则 → 分歧;
-    - 冰点: 跌停家数 >= ice_point_downs (且未超过阈值);
+    - 冰点: 跌停家数 >= ice_point_downs (龙头断板/跌停时即使超过阈值也判冰点);
     - 启动 → 龙头断板/跌停分歧 → 修复 → 发酵 → 分化。
     涨停家数达到极致/高潮阈值时优先级最高, 即使龙头断板或当日跌停。
     """
@@ -2259,8 +2259,8 @@ def _daily_sentiment(
                     label = "极致"
                 elif ups >= climax_ups:
                     label = "高潮"
-                elif downs > ice_point_downs:
-                    label = "分化" if (lead_up and half_continued) else "分歧"
+                elif downs > ice_point_downs and lead_up:
+                    label = "分化" if half_continued else "分歧"
                 elif downs >= ice_point_downs:
                     label = "冰点"
                 elif d == st["start"]:

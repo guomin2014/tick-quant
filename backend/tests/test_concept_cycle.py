@@ -853,7 +853,7 @@ def _sentiment_split_specs(down_count: int, *, extra_prev_up: bool = False, lead
 
 
 def test_sentiment_split_divergence_and_ice_point_rules():
-    """跌停超过阈值时: 龙头仍涨停且昨日涨停半数继续 → 分化, 否则分歧; 等于阈值 → 冰点。"""
+    """跌停超过阈值时: 龙头仍涨停且半数继续 → 分化, 否则分歧; 龙头未涨停 → 冰点; 等于阈值 → 冰点。"""
     days, specs = _sentiment_split_specs(6)
     iso = [d.isoformat() for d in days]
     stage = [{"name": "", "start": iso[0], "end": iso[4], "leader": "A"}]
@@ -868,9 +868,9 @@ def test_sentiment_split_divergence_and_ice_point_rules():
     days2, specs2 = _sentiment_split_specs(6, extra_prev_up=True)
     assert days2 == days
     assert day4_label(specs2) == "分歧"
-    # 龙头当日未涨停 → 分歧
+    # 龙头当日断板/未涨停 → 即使跌停超过阈值也判冰点
     _, specs_no_leader = _sentiment_split_specs(6, leader_up=False)
-    assert day4_label(specs_no_leader) == "分歧"
+    assert day4_label(specs_no_leader) == "冰点"
     # 跌停数等于阈值 (5) → 冰点
     _, specs_ice = _sentiment_split_specs(5)
     assert day4_label(specs_ice) == "冰点"
@@ -1100,10 +1100,10 @@ def test_weak_day_not_stage_start_and_drive_leader_chosen():
     assert stages[1]["start"] == iso[5]
     assert stages[1]["peak_boards"] == 4
     assert stages[1]["peak_date"] == iso[8]
-    # D3 分歧 (跌停超阈值), D4 修复且仍属阶段1
+    # D3 龙头断板且跌停超阈值 → 冰点; D4 修复且仍属阶段1
     d3 = next(r for r in res["daily"] if r["date"] == iso[3])
     d4 = next(r for r in res["daily"] if r["date"] == iso[4])
-    assert d3["sentiment"] == "分歧"
+    assert d3["sentiment"] == "冰点"
     assert d4["sentiment"] == "修复"
     assert d4["stage"] == 1
     # D4 无启动事件; D5 为阶段2启动 (补位龙启动)
