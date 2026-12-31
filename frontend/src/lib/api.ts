@@ -4984,7 +4984,7 @@ export const api = {
     })
   },
 
-  /** 接力周期刷新: 按记录中手动标记的连板龙重跑状态机, 保留类型标记 */
+  /** 接力周期刷新: 将新增交易日并入最后一个阶段并重新判定龙头/情绪, 历史阶段不变 */
   conceptLeaderCycleRefresh: (params: { fingerprint: string }) =>
     request<ConceptLeaderCycleAnalysis>('/api/screener/concept-leader/cycle/refresh', {
       method: 'POST',

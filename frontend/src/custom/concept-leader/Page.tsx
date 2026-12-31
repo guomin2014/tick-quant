@@ -8,7 +8,9 @@ import { Modal } from '@/components/Modal'
 import { StockPreviewDialog } from '@/components/StockPreviewDialog'
 import {
   api,
+  type ConceptCycleStageSetting,
   type ConceptLeaderCell,
+  type ConceptLeaderCycleAnalysis,
   type ConceptLeaderStock,
   type ConceptLeaderTab,
 } from '@/lib/api'
@@ -24,6 +26,8 @@ import { cn } from '@/lib/cn'
 import { toNavItems, type NavItem } from '@/lib/listNav'
 import { AiAnalysisDialog } from './AiAnalysisDialog'
 import { CycleDialog } from './CycleDialog'
+import { CycleSettingsDialog, type CycleMode } from './CycleSettingsDialog'
+import { buildCycleDecorations, cycleStagesToSettings, getLatestCycleStatus, sentimentColorClass } from './cycleView'
 import {
   BOARD_FILTER_TABS,
   DEFAULT_BOARD_FILTER_KEYS,
@@ -154,11 +158,11 @@ function limitToneClass(type: string): string {
 /** 固定列定义: 左右滚动时 sticky 的 6 列 (代码 / 名称 / 涨停统计 / 5日 / 10日 / 20日涨幅) */
 const FIXED_TABLE_COLS = [
   { key: 'code', label: '代码', left: 0, width: 70, align: 'text-left' },
-  { key: 'name', label: '名称', left: 70, width: 96, align: 'text-left' },
-  { key: 'stats', label: '涨停统计', left: 166, width: 78, align: 'text-center' },
-  { key: 'ret_5d', label: '5日涨幅', left: 244, width: 74, align: 'text-right' },
-  { key: 'ret_10d', label: '10日涨幅', left: 318, width: 78, align: 'text-right' },
-  { key: 'ret_20d', label: '20日涨幅', left: 396, width: 78, align: 'text-right' },
+  { key: 'name', label: '名称', left: 70, width: 150, align: 'text-left' },
+  { key: 'stats', label: '涨停统计', left: 220, width: 78, align: 'text-center' },
+  { key: 'ret_5d', label: '5日涨幅', left: 298, width: 74, align: 'text-right' },
+  { key: 'ret_10d', label: '10日涨幅', left: 372, width: 78, align: 'text-right' },
+  { key: 'ret_20d', label: '20日涨幅', left: 450, width: 78, align: 'text-right' },
 ] as const
 
 type SortKey = 'limit_count' | 'ret_5d' | 'ret_10d' | 'ret_20d'
@@ -900,9 +904,11 @@ function LeaderTable({
   minLimitCount,
   recentLimitDays,
   recentDays,
+  cycle,
+  cycleLoading,
   onStockClick,
   activeSymbol,
-  onCycleAnalyze,
+  onCycleSettings,
 }: {
   tab: ConceptLeaderTab | undefined
   stocks: Record<string, ConceptLeaderStock>
@@ -911,9 +917,11 @@ function LeaderTable({
   minLimitCount: number
   recentLimitDays: number
   recentDays: number
+  cycle?: ConceptLeaderCycleAnalysis | null
+  cycleLoading?: boolean
   onStockClick: (symbol: string, name?: string, navList?: NavItem[]) => void
   activeSymbol: string | null
-  onCycleAnalyze: (tab: ConceptLeaderTab) => void
+  onCycleSettings: (tab: ConceptLeaderTab) => void
 }) {
   const [sortSpecs, setSortSpecs] = useState<SortSpec[]>([])
   const [filterDay, setFilterDay] = useState<string | null>(null)
@@ -924,6 +932,8 @@ function LeaderTable({
   const rawStartIdx = tab.start_date ? days.indexOf(tab.start_date) : 0
   const tabStartIdx = rawStartIdx > 0 ? rawStartIdx : 0
   const tabDays = tabStartIdx > 0 ? days.slice(tabStartIdx) : days
+  const cycleDecor = buildCycleDecorations(cycle, tabDays)
+  const latestCycle = getLatestCycleStatus(cycle)
   const allRows = tab.symbols
     .map(sym => stocks[sym])
     .filter((s): s is ConceptLeaderStock => Boolean(s))
@@ -1007,6 +1017,14 @@ function LeaderTable({
             最近连续{tab.recent_streak || recentDays}天出现
           </span>
         )}
+        {latestCycle && (
+          <span
+            title={latestCycle.title}
+            className="rounded-full bg-accent/15 px-2 py-0.5 text-[10px] font-medium text-accent"
+          >
+            当前周期 {latestCycle.label}
+          </span>
+        )}
         <div className="ml-auto flex flex-wrap items-center gap-2">
           {/*<button*/}
           {/*  onClick={() => onAiAnalyze(tab)}*/}
@@ -1017,10 +1035,13 @@ function LeaderTable({
           {/*  <Sparkles className="h-3 w-3" />*/}
           {/*  AI分析*/}
           {/*</button>*/}
+          {cycleLoading && (
+            <span className="text-[10px] text-muted">周期计算中…</span>
+          )}
           <button
-            onClick={() => onCycleAnalyze(tab)}
+            onClick={() => onCycleSettings(tab)}
             disabled={allRows.length === 0}
-            title="题材龙头接力周期: 阶段划分/震荡观察/接力确认/退潮 (纯本地规则, 结果缓存在本地)"
+            title="情绪周期设置: 选择默认值(算法自动划分)或自定义阶段/锚定龙头; 列表按阶段着色并标注情绪与龙头"
             className="inline-flex items-center gap-1 rounded-md border border-border bg-elevated/60 px-2 py-1 text-[11px] text-foreground transition-colors hover:bg-elevated disabled:cursor-not-allowed disabled:opacity-50"
           >
             <Repeat className="h-3 w-3" />
@@ -1122,23 +1143,38 @@ function LeaderTable({
                 })}
                 {tabDays.map(day => {
                   const active = filterDay === day
+                  const meta = cycleDecor.days.get(day)
                   return (
                     <th
                       key={day}
+                      style={meta ? {
+                        // 表头 sticky 必须不透明: 以 surface 为底再叠加阶段色, 避免滚动时透出下方内容
+                        backgroundColor: 'hsl(var(--surface))',
+                        backgroundImage: `linear-gradient(${meta.background}, ${meta.background})`,
+                      } : undefined}
+                      title={meta ? `${meta.title} · 点击筛选当日有涨停或跌停的股票，再次点击取消` : '点击筛选当日有涨停或跌停的股票，再次点击取消'}
                       className={cn(
-                        'sticky top-0 z-20 h-9 whitespace-nowrap border-b border-border px-2 text-[11px] font-medium',
-                        active ? 'bg-accent/15 text-accent' : 'bg-elevated text-muted',
+                        'sticky top-0 z-20 h-11 whitespace-nowrap border-b border-border px-2 text-[11px] font-medium',
+                        !meta && (active ? 'bg-accent/15 text-accent' : 'bg-elevated text-muted'),
+                        meta && 'text-foreground/90',
+                        active && 'ring-1 ring-inset ring-accent/60',
                       )}
                     >
                       <button
                         onClick={() => setFilterDay(cur => (cur === day ? null : day))}
-                        title="点击筛选当日有涨停或跌停的股票，再次点击取消"
                         className={cn(
-                          'inline-flex w-full items-center justify-center gap-0.5 transition-colors',
+                          'inline-flex w-full flex-col items-center justify-center gap-0.5 leading-none transition-colors',
                           active ? 'font-semibold text-accent' : 'hover:text-foreground',
                         )}
                       >
-                        {day.replace(/-/g, '')}
+                        <span className="tabular-nums">{day.replace(/-/g, '')}</span>
+                        {meta && (
+                          meta.isFirstDay ? (
+                            <span className="text-[10px] font-semibold text-accent">{meta.marker}</span>
+                          ) : meta.sentiment ? (
+                            <span className={cn('text-[10px]', sentimentColorClass(meta.sentiment))}>{meta.sentiment}</span>
+                          ) : null
+                        )}
                       </button>
                     </th>
                   )
@@ -1146,7 +1182,9 @@ function LeaderTable({
               </tr>
             </thead>
             <tbody>
-              {rows.map(stock => (
+              {rows.map(stock => {
+                const stockBadges = cycleDecor.badges.get(stock.symbol) ?? []
+                return (
                 <tr
                   key={stock.symbol}
                   onClick={() => onStockClick(stock.symbol, stock.name || undefined, navList)}
@@ -1158,8 +1196,30 @@ function LeaderTable({
                   <td className={cn(fixedTd, 'font-mono text-foreground')} style={colStyle('code')} title={stock.symbol}>
                     {stock.code}
                   </td>
-                  <td className={cn(fixedTd, 'truncate font-medium text-foreground')} style={colStyle('name')} title={stock.name}>
-                    {stock.name || '—'}
+                  <td
+                    className={cn(fixedTd, 'font-medium text-foreground align-middle')}
+                    style={colStyle('name')}
+                    title={[stock.name, ...stockBadges.map(b => b.label)].filter(Boolean).join(' · ')}
+                  >
+                    <div className="min-w-0">
+                      <div className="truncate">{stock.name || '—'}</div>
+                      {stockBadges.length > 0 && (
+                        <div className="mt-0.5 flex flex-wrap gap-0.5 whitespace-normal">
+                          {stockBadges.map(badge => (
+                            <span
+                              key={badge.key}
+                              title={badge.title}
+                              className={cn(
+                                'inline-flex items-center rounded border px-1 py-px text-[9px] font-medium leading-[13px]',
+                                badge.className,
+                              )}
+                            >
+                              {badge.label}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                    </div>
                   </td>
                   <td className={cn(fixedTd, 'text-center font-mono tabular-nums text-secondary')} style={colStyle('stats')}>
                     {stock.limit_count}/{tabDays.length}
@@ -1180,16 +1240,24 @@ function LeaderTable({
                       </td>
                     )
                   })}
-                  {stock.cells.map((cell: ConceptLeaderCell, idx) => (
-                    <td
-                      key={idx}
-                      className="w-[92px] min-w-[92px] border-b border-border/40 px-1 py-1 text-center align-middle group-hover:bg-elevated/40"
-                    >
-                      <LimitCell cell={cell} leader={isLeader} group={isLeader ? undefined : tab.label} />
-                    </td>
-                  ))}
+                  {stock.cells.map((cell: ConceptLeaderCell, idx) => {
+                    const meta = cycleDecor.days.get(tabDays[idx] ?? '')
+                    return (
+                      <td
+                        key={idx}
+                        style={meta ? { backgroundColor: meta.background } : undefined}
+                        className={cn(
+                          'w-[92px] min-w-[92px] border-b border-border/40 px-1 py-1 text-center align-middle',
+                          !meta && 'group-hover:bg-elevated/40',
+                        )}
+                      >
+                        <LimitCell cell={cell} leader={isLeader} group={isLeader ? undefined : tab.label} />
+                      </td>
+                    )
+                  })}
                 </tr>
-              ))}
+                )
+              })}
             </tbody>
           </table>
         )}
@@ -1207,7 +1275,22 @@ export function ConceptLeader() {
   const [previewNavList, setPreviewNavList] = useState<NavItem[]>([])
   const [boardKeys, setBoardKeys] = useState<Set<BoardFilterKey>>(loadBoardFilters)
   const [aiTab, setAiTab] = useState<ConceptLeaderTab | null>(null)
-  const [cycleTab, setCycleTab] = useState<ConceptLeaderTab | null>(null)
+  const [cycleSettingsTab, setCycleSettingsTab] = useState<ConceptLeaderTab | null>(null)
+  const [cycleDetailTab, setCycleDetailTab] = useState<ConceptLeaderTab | null>(null)
+  const [manualStagesMap, setManualStagesMap] = useState<Record<string, ConceptCycleStageSetting[]>>(
+    () => storage.conceptLeaderCycleManualStages.get({}) ?? {},
+  )
+  const [cycleModesMap, setCycleModesMap] = useState<Record<string, 'default' | 'custom'>>(
+    () => storage.conceptLeaderCycleModes.get({}) ?? {},
+  )
+  const [cycleState, setCycleState] = useState<{
+    signature: string
+    data: ConceptLeaderCycleAnalysis | null
+    loading: boolean
+    error?: string
+  }>({ signature: '', data: null, loading: false })
+  const [cycleRevision, setCycleRevision] = useState(0)
+  const forceCycleRef = useRef(false)
 
   const toggleBoard = useCallback((key: BoardFilterKey) => {
     setBoardKeys(prev => {
@@ -1276,6 +1359,7 @@ export function ConceptLeader() {
   })
   const data = query.data
   const tabs = data?.tabs ?? []
+  const activeTab = tabs.find(t => t.key === activeKey) ?? tabs[0]
 
   useEffect(() => {
     if (tabs.length && !tabs.some(t => t.key === activeKey)) setActiveKey(tabs[0].key)
@@ -1286,6 +1370,135 @@ export function ConceptLeader() {
     setPreviewName(name ?? '')
     setPreviewNavList(navList ?? [])
   }, [])
+
+  const activeManualStages = useMemo(
+    () => (activeTab ? manualStagesMap[activeTab.key] ?? [] : []),
+    [activeTab, manualStagesMap],
+  )
+  // 模式未记录时默认不设置; 兼容早期已保存自定义阶段的本地数据
+  const activeCycleMode: CycleMode = activeTab
+    ? cycleModesMap[activeTab.key] ?? (activeManualStages.length ? 'custom' : 'off')
+    : 'off'
+  const manualStagesKey = useMemo(() => JSON.stringify(activeManualStages), [activeManualStages])
+  const cycleSignature = activeTab?.key && data?.as_of && activeCycleMode !== 'off'
+    ? `${activeTab.key}|${paramsKey}|${activeCycleMode}|${manualStagesKey}|${data.as_of}`
+    : ''
+
+  useEffect(() => {
+    if (!activeTab?.key || !data?.as_of || activeCycleMode === 'off') {
+      setCycleState({ signature: '', data: null, loading: false })
+      return
+    }
+    const signature = cycleSignature
+    const force = forceCycleRef.current
+    forceCycleRef.current = false
+    const manualStages = activeManualStages
+    const reqBase = { tabKey: activeTab.key, ...aiParams }
+    let cancelled = false
+    setCycleState(prev => ({
+      signature,
+      data: prev.signature === signature ? prev.data : null,
+      loading: true,
+    }))
+    ;(async () => {
+      try {
+        let res: ConceptLeaderCycleAnalysis
+        if (force) {
+          res = await api.conceptLeaderCycleAnalyze({
+            ...reqBase,
+            manualStages: manualStages.length ? manualStages : undefined,
+          })
+        } else {
+          const cached = await api.conceptLeaderCycleGet({
+            ...reqBase,
+            oscillationDays: 3,
+            manualStages: manualStages.length ? manualStages : undefined,
+          })
+          const stale = Boolean(
+            cached.found && cached.window_end && data.as_of && cached.window_end < data.as_of,
+          )
+          if (cached.found && cached.chains && !stale) {
+            res = cached
+          } else {
+            res = await api.conceptLeaderCycleAnalyze({
+              ...reqBase,
+              manualStages: manualStages.length ? manualStages : undefined,
+            })
+          }
+        }
+        if (!cancelled) setCycleState({ signature, data: res, loading: false })
+      } catch (e) {
+        if (!cancelled) {
+          setCycleState({
+            signature,
+            data: null,
+            loading: false,
+            error: e instanceof Error ? e.message : String(e),
+          })
+        }
+      }
+    })()
+    return () => { cancelled = true }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [cycleSignature, cycleRevision])
+
+  const cycleData = cycleState.signature === cycleSignature ? cycleState.data : null
+  const cycleLoading = Boolean(cycleSignature) && (
+    cycleState.signature !== cycleSignature || cycleState.loading
+  )
+
+  const handleSaveCycleStages = useCallback((
+    tabKey: string,
+    mode: CycleMode,
+    defs: ConceptCycleStageSetting[],
+  ) => {
+    const nextModes = { ...cycleModesMap }
+    if (mode === 'off') delete nextModes[tabKey]
+    else nextModes[tabKey] = mode
+    storage.conceptLeaderCycleModes.set(nextModes)
+    setCycleModesMap(nextModes)
+
+    const nextStages = { ...manualStagesMap }
+    if (mode === 'custom' && defs.length) nextStages[tabKey] = defs
+    else delete nextStages[tabKey]
+    storage.conceptLeaderCycleManualStages.set(nextStages)
+    setManualStagesMap(nextStages)
+
+    setCycleSettingsTab(null)
+    forceCycleRef.current = mode !== 'off'
+    setCycleRevision(v => v + 1)
+  }, [cycleModesMap, manualStagesMap])
+
+  const settingsLeaderOptions = useMemo(() => {
+    if (!cycleSettingsTab) return []
+    const map = new Map<string, string>()
+    for (const sym of cycleSettingsTab.symbols ?? []) {
+      const st = data?.stocks?.[sym]
+      map.set(sym, `${st?.name || sym.split('.')[0]} (${sym.split('.')[0]})`)
+    }
+    for (const ch of cycleData?.chains ?? []) {
+      for (const st of ch.stages ?? []) {
+        if (st.leader && !map.has(st.leader)) {
+          const m = (st.members ?? []).find(x => x.symbol === st.leader)
+          map.set(st.leader, `${m?.name || st.leader.split('.')[0]} (${st.leader.split('.')[0]})`)
+        }
+        for (const m of st.members ?? []) {
+          if (!map.has(m.symbol)) map.set(m.symbol, `${m.name || m.code} (${m.code})`)
+        }
+      }
+    }
+    return [...map.entries()].map(([symbol, label]) => ({ symbol, label }))
+  }, [cycleSettingsTab, data?.stocks, cycleData])
+
+  const settingsAutoStages = useMemo(() => {
+    if (!cycleSettingsTab || cycleSettingsTab.key !== activeTab?.key) return []
+    return cycleStagesToSettings(cycleData)
+  }, [cycleSettingsTab, activeTab?.key, cycleData])
+
+  const settingsMode: CycleMode = cycleSettingsTab
+    ? cycleModesMap[cycleSettingsTab.key] ??
+      ((manualStagesMap[cycleSettingsTab.key]?.length ?? 0) > 0 ? 'custom' : 'off')
+    : 'off'
 
   if (query.isLoading) {
     return (
@@ -1310,7 +1523,6 @@ export function ConceptLeader() {
   }
 
   const days = data?.trading_days ?? []
-  const activeTab = tabs.find(t => t.key === activeKey) ?? tabs[0]
 
   return (
     <div className="flex h-full flex-col overflow-hidden">
@@ -1411,9 +1623,11 @@ export function ConceptLeader() {
                 minLimitCount={config.minLimitCount}
                 recentLimitDays={config.recentLimitDays}
                 recentDays={config.recentDays}
+                cycle={cycleData}
+                cycleLoading={cycleLoading}
                 onStockClick={handleStockClick}
                 activeSymbol={previewSymbol}
-                onCycleAnalyze={setCycleTab}
+                onCycleSettings={setCycleSettingsTab}
               />
             </>
           )}
@@ -1442,13 +1656,34 @@ export function ConceptLeader() {
         />
       )}
 
-      {cycleTab && data?.as_of && (
+      {cycleSettingsTab && data?.as_of && (
+        <CycleSettingsDialog
+          key={cycleSettingsTab.key}
+          tab={cycleSettingsTab}
+          mode={settingsMode}
+          manualStages={manualStagesMap[cycleSettingsTab.key] ?? []}
+          autoStages={settingsAutoStages}
+          leaderOptions={settingsLeaderOptions}
+          onSave={(mode, defs) => handleSaveCycleStages(cycleSettingsTab.key, mode, defs)}
+          onClose={() => setCycleSettingsTab(null)}
+          onViewDetail={() => {
+            const tab = cycleSettingsTab
+            setCycleSettingsTab(null)
+            setCycleDetailTab(tab)
+          }}
+        />
+      )}
+
+      {cycleDetailTab && data?.as_of && (
         <CycleDialog
-          key={cycleTab.key}
-          tab={cycleTab}
+          key={cycleDetailTab.key}
+          tab={cycleDetailTab}
           params={aiParams}
           asOf={data.as_of}
-          onClose={() => setCycleTab(null)}
+          onClose={() => {
+            setCycleDetailTab(null)
+            setCycleRevision(v => v + 1)
+          }}
         />
       )}
 

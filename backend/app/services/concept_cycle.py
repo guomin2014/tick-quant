@@ -34,6 +34,7 @@ ext_limit_up_concept (概念归属/涨停类型, 仅涨停日有记录), limit_p
 """
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import logging
@@ -97,7 +98,7 @@ def params_fingerprint(
 ) -> str:
     payload = {
         # 状态机口径版本: 规则变更时递增, 使旧缓存自动失效
-        "logic_version": 14,
+        "logic_version": 15,
         "tab_key": tab_key,
         "window_days": window_days,
         "recent_days": recent_days,
@@ -342,6 +343,136 @@ def reapply_manual_marks(old_record: dict[str, Any], new_record: dict[str, Any])
                     m["manual_role"] = marks[key]
 
 
+def refresh_window_days(
+    repo: Any,
+    old_record: dict[str, Any],
+    saved_window_days: int,
+) -> int:
+    """刷新时扩展窗口天数, 使新窗口仍从旧记录 window_start 开始 (保留历史阶段日期)。"""
+    from app.repository import enriched_partition_dates
+
+    svc = ConceptLeaderService(repo)
+    latest = svc.latest_date()
+    if latest is None:
+        return int(saved_window_days)
+    dates = enriched_partition_dates(Path(repo.store.data_dir), "stock", end=latest)
+    start = old_record.get("window_start")
+    if start:
+        covered = [d for d in dates if d.isoformat() >= str(start)]
+        if covered:
+            return max(int(saved_window_days), len(covered))
+    return int(saved_window_days)
+
+
+def _merge_cycle_series(
+    old_series: dict[str, Any] | None,
+    new_series: dict[str, Any] | None,
+) -> dict[str, dict[str, Any]]:
+    """合并旧/新成员逐日序列: 同一日期以新结果为准, 保留旧结果中的历史日期。"""
+    old_series = old_series or {}
+    new_series = new_series or {}
+    out: dict[str, dict[str, Any]] = {}
+    for sym in sorted(set(old_series) | set(new_series)):
+        old_s = old_series.get(sym) or {}
+        new_s = new_series.get(sym) or {}
+        old_dates = list(old_s.get("dates") or [])
+        new_dates = list(new_s.get("dates") or [])
+        old_idx = {d: i for i, d in enumerate(old_dates)}
+        new_idx = {d: i for i, d in enumerate(new_dates)}
+        dates = sorted(set(old_dates) | set(new_dates))
+        if not dates:
+            continue
+        rec: dict[str, Any] = {"dates": dates}
+        for field in ("close", "up", "boards"):
+            old_vals = list(old_s.get(field) or [])
+            new_vals = list(new_s.get(field) or [])
+            vals: list[Any] = []
+            for d in dates:
+                if d in new_idx:
+                    i = new_idx[d]
+                    vals.append(new_vals[i] if i < len(new_vals) else None)
+                else:
+                    i = old_idx[d]
+                    vals.append(old_vals[i] if i < len(old_vals) else None)
+            rec[field] = vals
+        out[sym] = rec
+    return out
+
+
+def merge_refreshed_cycle(
+    old_record: dict[str, Any],
+    fresh_record: dict[str, Any],
+) -> dict[str, Any]:
+    """只刷新最后一个阶段: 保留旧记录中最后一个阶段之前的所有链/阶段/事件/日情绪,
+    最后一个阶段及之后的数据采用新计算结果 (新增交易日自然纳入最后阶段)。"""
+    old_chains = old_record.get("chains") or []
+    fresh_chains = fresh_record.get("chains") or []
+    last_ch = old_chains[-1] if old_chains else None
+    last_st = ((last_ch or {}).get("stages") or [])[-1] if last_ch else None
+    if last_ch is None or last_st is None:
+        merged = copy.deepcopy(fresh_record)
+        merged["params"] = copy.deepcopy(old_record.get("params") or fresh_record.get("params") or {})
+        return merged
+
+    c_no = last_ch.get("chain")
+    s_no = last_st.get("stage")
+    fresh_ch = next((ch for ch in fresh_chains if ch.get("chain") == c_no), None)
+    fresh_has_split = any(
+        st.get("stage") == s_no for st in (fresh_ch or {}).get("stages") or []
+    )
+    if fresh_ch is None or not fresh_has_split:
+        # 新结果与旧记录阶段结构无法对齐时退回全量新结果 (仍由调用方回贴手动标记)
+        merged = copy.deepcopy(fresh_record)
+        merged["params"] = copy.deepcopy(old_record.get("params") or fresh_record.get("params") or {})
+        return merged
+
+    merged = copy.deepcopy(fresh_record)
+    merged_chains: list[dict[str, Any]] = []
+    for ch in old_chains:
+        c = ch.get("chain")
+        if c is None or c < c_no:
+            merged_chains.append(copy.deepcopy(ch))
+        elif c == c_no:
+            preserved_stages = [
+                copy.deepcopy(st) for st in ch.get("stages") or []
+                if (st.get("stage") or 0) < s_no
+            ]
+            tail_stages = [
+                st for st in fresh_ch.get("stages") or []
+                if (st.get("stage") or 0) >= s_no
+            ]
+            new_ch = copy.deepcopy(fresh_ch)
+            new_ch["stages"] = preserved_stages + tail_stages
+            if new_ch["stages"]:
+                merged_chains.append(new_ch)
+    for ch in fresh_chains:
+        if (ch.get("chain") or 0) > c_no:
+            merged_chains.append(copy.deepcopy(ch))
+    merged["chains"] = merged_chains
+
+    def _is_tail(rec: dict[str, Any]) -> bool:
+        c, s = rec.get("chain"), rec.get("stage")
+        if c is None or s is None:
+            return False
+        return c > c_no or (c == c_no and s >= s_no)
+
+    old_events = [copy.deepcopy(e) for e in old_record.get("events") or [] if not _is_tail(e)]
+    tail_events = [copy.deepcopy(e) for e in fresh_record.get("events") or [] if _is_tail(e)]
+    merged["events"] = sorted(old_events + tail_events, key=lambda e: str(e.get("date") or ""))
+
+    old_daily = [copy.deepcopy(r) for r in old_record.get("daily") or [] if not _is_tail(r)]
+    tail_daily = [copy.deepcopy(r) for r in fresh_record.get("daily") or [] if _is_tail(r)]
+    merged["daily"] = sorted(old_daily + tail_daily, key=lambda r: str(r.get("date") or ""))
+
+    merged["series"] = _merge_cycle_series(
+        old_record.get("series"), fresh_record.get("series"),
+    )
+    merged["params"] = copy.deepcopy(
+        old_record.get("params") or fresh_record.get("params") or {}
+    )
+    return merged
+
+
 # ================================================================
 # 本地数据装配
 # ================================================================
@@ -417,11 +548,15 @@ def _load_ext(
     days: list[date],
     symbols: set[str],
     mappings: list[Any],
+    theme: str = "",
 ) -> tuple[dict[tuple[str, date], dict[str, Any]], dict[str, str]]:
     """ext_limit_up_concept 窄读 (仅涨停日有记录)。
 
     Returns:
-        cells: (sym, day) -> {"concepts": [映射后分组], "raw_concepts": [...], "reason": str}
+        cells: (sym, day) -> {
+            "concepts": [映射后分组], "raw_concepts": [...],
+            "reason": 涨停类型字符串, "abnormal_reason": 分组涨停/异动原因,
+        }
         names:  sym -> stock_name
     """
     root = data_dir / "ext_data" / EXT_CONFIG_ID / "timeseries"
@@ -446,6 +581,11 @@ def _load_ext(
                     else pl.lit(None, dtype=pl.Utf8).alias("reason")
                 ),
                 (
+                    pl.col("abnormal_reason").cast(pl.Utf8).alias("abnormal_reason")
+                    if "abnormal_reason" in cols
+                    else pl.lit(None, dtype=pl.Utf8).alias("abnormal_reason")
+                ),
+                (
                     pl.col("stock_name").cast(pl.Utf8).alias("stock_name")
                     if "stock_name" in cols
                     else pl.lit(None, dtype=pl.Utf8).alias("stock_name")
@@ -468,7 +608,8 @@ def _load_ext(
             if sname and sym not in names:
                 names[sym] = sname
             cell = cells.setdefault(
-                (sym, day), {"concepts": [], "raw_concepts": [], "reason": ""}
+                (sym, day),
+                {"concepts": [], "raw_concepts": [], "reason": "", "abnormal_reason": ""},
             )
             if concept not in cell["raw_concepts"]:
                 cell["raw_concepts"].append(concept)
@@ -477,6 +618,10 @@ def _load_ext(
                 cell["concepts"].append(mapped)
             if not cell["reason"] and row.get("reason"):
                 cell["reason"] = str(row["reason"])
+            abn = str(row.get("abnormal_reason") or "").strip()
+            # 优先取当前分组对应的涨停原因; 无匹配分组时保留首个非空原因兜底
+            if abn and (mapped == theme or not cell["abnormal_reason"]):
+                cell["abnormal_reason"] = abn
     return cells, names
 
 
@@ -602,7 +747,7 @@ def build_cycle_analysis(
     day_idx = {d: i for i, d in enumerate(cal_days)}
 
     enriched = _load_enriched(data_dir, cal_date_objs, sym_set)
-    ext_cells, ext_names = _load_ext(data_dir, cal_date_objs, sym_set, mappings)
+    ext_cells, ext_names = _load_ext(data_dir, cal_date_objs, sym_set, mappings, theme)
     pool = _load_limit_pool(data_dir, cal_date_objs)
     break_pool = _load_limit_pool(data_dir, cal_date_objs, "break")
     shares = _load_instruments_shares(data_dir)
@@ -644,7 +789,14 @@ def build_cycle_analysis(
                 "turnover": _f(e.get("turnover_rate")),
                 "mcap": close * ts if (close and ts) else None,
                 "fmv": close * fs if (close and fs) else None,
-                "reason": ext.get("reason") or str(pool_item.get("limit_up_reason") or ""),
+                # 涨停原因取「涨停股池：按概念分组」对应分组的 abnormal_reason;
+                # 缺失时回退到涨停池原因/类型
+                "reason": (
+                    ext.get("abnormal_reason")
+                    or str(pool_item.get("limit_up_reason") or "")
+                    or ext.get("reason")
+                    or ""
+                ),
                 "ltype": format_limit_type(ext.get("reason") or pool_item.get("limit_up_reason")),
                 "seal": _f(pool_item.get("seal_money")),
                 "seal_max": _f(pool_item.get("max_seal_money")),

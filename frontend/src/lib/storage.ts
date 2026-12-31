@@ -214,6 +214,8 @@ export const storage = {
 
   /** 接力周期 手动阶段划分 (tab_key → 阶段设置列表) */
   conceptLeaderCycleManualStages: kv<Record<string, ConceptCycleStageSetting[]>>('concept-leader-cycle-manual-stages'),
+  /** 各分组情绪周期模式: 未记录的 key 视为不设置(off) */
+  conceptLeaderCycleModes: kv<Record<string, 'default' | 'custom'>>('concept-leader-cycle-modes'),
 
   /** 策略创建草稿（新建专用） */
   strategyDraft: kv<{ name: string; description: string; direction: string; style?: string; rules: string; code: string; step: number; strategyId: string; source?: 'ai' | 'custom' } | null>('strategy-draft'),

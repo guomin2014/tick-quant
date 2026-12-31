@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { AlertCircle, ChevronDown, ChevronRight, Plus, RefreshCw, Repeat, RotateCcw, Settings2, Trash2, X } from 'lucide-react'
+import { AlertCircle, ChevronDown, ChevronRight, RefreshCw, Repeat, X } from 'lucide-react'
 import {
   api,
   type ConceptCycleEvent,
@@ -136,12 +136,10 @@ export function CycleDialog({ tab, params, asOf, onClose }: Props) {
   const [editBusy, setEditBusy] = useState(false)
   const [editError, setEditError] = useState('')
   const startedAtRef = useRef(0)
-  // 手动阶段划分: stageDefs 为已保存口径, stageDraft 为设置面板编辑草稿
-  const [stageDefs, setStageDefs] = useState<ConceptCycleStageSetting[]>(
+  // 手动阶段划分: 阶段设置已移至列表页「情绪周期」设置弹窗, 这里只读取已保存口径
+  const [stageDefs] = useState<ConceptCycleStageSetting[]>(
     () => storage.conceptLeaderCycleManualStages.get({})[tab.key] ?? [],
   )
-  const [stageDraft, setStageDraft] = useState<ConceptCycleStageSetting[] | null>(null)
-  const [showStageSettings, setShowStageSettings] = useState(false)
 
   /** 手动编辑 (角色标记/事件字段): 后端直接改写已存记录并返回最新内容 */
   const handleEdit = useCallback(async (payload: CycleEditPayload) => {
@@ -164,7 +162,7 @@ export function CycleDialog({ tab, params, asOf, onClose }: Props) {
     storage.conceptLeaderCycleHideMisc.set(v)
   }, [])
 
-  /** 按手动标记的连板龙重跑状态机: 阶段时间/情绪判定重算, 类型标记保留 */
+  /** 刷新最后一个阶段: 将新增交易日并入最后一个阶段并重新判定龙头/情绪, 历史阶段不变 */
   const handleRefresh = useCallback(async () => {
     const fp = data?.fingerprint
     if (!fp || editBusy || loading) return
@@ -181,48 +179,6 @@ export function CycleDialog({ tab, params, asOf, onClose }: Props) {
     }
   }, [data?.fingerprint, editBusy, loading])
 
-  /** 锚定龙头候选: 当前结果中出现过的全部标的 (龙头 + 成员 + 事件个股) */
-  const leaderOptions = useMemo(() => {
-    const map = new Map<string, string>()
-    const put = (sym?: string | null, name?: string | null, code?: string | null) => {
-      if (!sym || map.has(sym)) return
-      map.set(sym, `${name || sym.split('.')[0]}${code ? ` (${code})` : ''}`)
-    }
-    for (const ch of data?.chains ?? []) {
-      for (const st of ch.stages ?? []) {
-        put(st.leader)
-        for (const m of st.members ?? []) put(m.symbol, m.name, m.code)
-      }
-    }
-    for (const r of data?.daily ?? []) put(r.leader, r.leader_name)
-    return [...map.entries()].map(([symbol, label]) => ({ symbol, label }))
-  }, [data])
-
-  /** 打开阶段设置页面: 以已保存口径为草稿, 无保存记录时给一行空记录 */
-  const openStageSettings = useCallback(() => {
-    setEditError('')
-    setStageDraft((stageDefs.length ? stageDefs : [{ name: '', start: '', end: '', leader: '' }]).map(r => ({ ...r })))
-    setShowStageSettings(true)
-  }, [stageDefs])
-
-  const closeStageSettings = useCallback(() => {
-    setShowStageSettings(false)
-    setStageDraft(null)
-    setEditError('')
-  }, [])
-
-  const addStageRow = useCallback(() => {
-    setStageDraft(prev => [...(prev ?? []), { name: '', start: '', end: '', leader: '' }])
-  }, [])
-
-  const removeStageRow = useCallback((i: number) => {
-    setStageDraft(prev => (prev ?? []).filter((_, j) => j !== i))
-  }, [])
-
-  const updateDraftRow = useCallback((i: number, patch: Partial<ConceptCycleStageSetting>) => {
-    setStageDraft(prev => (prev ?? []).map((r, j) => (j === i ? { ...r, ...patch } : r)))
-  }, [])
-
   const requestParams = useCallback(() => ({
     tabKey: tab.key,
     windowDays: params.windowDays,
@@ -235,16 +191,8 @@ export function CycleDialog({ tab, params, asOf, onClose }: Props) {
     manualStages: stageDefs.length ? stageDefs : undefined,
   }), [tab.key, params, stageDefs])
 
-  const persistStageDefs = useCallback((defs: ConceptCycleStageSetting[]) => {
-    const map = storage.conceptLeaderCycleManualStages.get({})
-    if (defs.length) map[tab.key] = defs
-    else delete map[tab.key]
-    storage.conceptLeaderCycleManualStages.set(map)
-  }, [tab.key])
-
-  const compute = useCallback(async (nextOsc?: number, nextStages?: ConceptCycleStageSetting[]) => {
+  const compute = useCallback(async (nextOsc?: number) => {
     const osc = nextOsc ?? oscDays
-    const stages = nextStages ?? stageDefs
     setLoading(true)
     setError('')
     setElapsed(0)
@@ -253,7 +201,7 @@ export function CycleDialog({ tab, params, asOf, onClose }: Props) {
       const res = await api.conceptLeaderCycleAnalyze({
         ...requestParams(),
         oscillationDays: osc,
-        manualStages: stages.length ? stages : undefined,
+        manualStages: stageDefs.length ? stageDefs : undefined,
       })
       setData(res)
       setExpanded(null)
@@ -268,54 +216,6 @@ export function CycleDialog({ tab, params, asOf, onClose }: Props) {
     setOscDays(value)
     if (!loading) void compute(value)
   }, [compute, loading])
-
-  /** 保存手动阶段划分: 校验后持久化并按新口径重算 */
-  const handleSaveStages = useCallback(() => {
-    const draft = stageDraft ?? stageDefs
-    const defs = draft
-      .map(r => ({
-        name: r.name.trim(),
-        start: r.start.trim(),
-        end: r.end.trim(),
-        leader: r.leader.trim(),
-      }))
-      .filter(r => r.start || r.end || r.leader || r.name)
-    for (const r of defs) {
-      if (!r.start || !r.end) {
-        setEditError('阶段设置: 每行必须填写开始与结束日期')
-        return
-      }
-      if (r.start > r.end) {
-        setEditError(`阶段设置: ${r.name || r.start} 开始日期晚于结束日期`)
-        return
-      }
-    }
-    // 阶段区间为闭区间, 排序后相邻区间不得重叠
-    const ordered = [...defs].sort((a, b) => a.start.localeCompare(b.start))
-    for (let i = 1; i < ordered.length; i++) {
-      if (ordered[i].start <= ordered[i - 1].end) {
-        setEditError(
-          `阶段设置: ${ordered[i - 1].name || ordered[i - 1].start} 与 ${ordered[i].name || ordered[i].start} 日期区间重叠`,
-        )
-        return
-      }
-    }
-    setEditError('')
-    setStageDefs(defs)
-    setStageDraft(null)
-    setShowStageSettings(false)
-    persistStageDefs(defs)
-    void compute(undefined, defs)
-  }, [stageDraft, stageDefs, compute, persistStageDefs])
-
-  /** 清除手动阶段划分, 恢复算法自动划分 */
-  const handleResetStages = useCallback(() => {
-    setStageDefs([])
-    setStageDraft(null)
-    setShowStageSettings(false)
-    persistStageDefs([])
-    void compute(undefined, [])
-  }, [compute, persistStageDefs])
 
   // 挂载时先查缓存: 命中展示; 未命中自动计算
   useEffect(() => {
@@ -366,9 +266,7 @@ export function CycleDialog({ tab, params, asOf, onClose }: Props) {
   const toggleRow = (key: string) => setExpanded(prev => (prev === key ? null : key))
 
   return (
-    <>
     <Modal
-      active={!showStageSettings}
       onClose={onClose}
       labelledBy="concept-leader-cycle-title"
       overlayClassName="fixed inset-0 z-50 flex items-center justify-center bg-black/50"
@@ -449,22 +347,6 @@ export function CycleDialog({ tab, params, asOf, onClose }: Props) {
             />
             隐藏杂毛
           </label>
-          <button
-            onClick={openStageSettings}
-            disabled={loading}
-            aria-label="设置"
-            title={stageDefs.length
-              ? `设置 (已保存 ${stageDefs.length} 个阶段, 点击修改阶段划分)`
-              : '设置: 手动指定各阶段起止与锚定龙头, 保存后按此重建'}
-            className={cn(
-              'flex items-center justify-center rounded p-1 text-[11px] transition-colors cursor-pointer disabled:opacity-50',
-              stageDefs.length
-                ? 'text-accent bg-accent/10 hover:bg-accent/20'
-                : 'text-muted hover:text-foreground hover:bg-elevated/60',
-            )}
-          >
-            <Settings2 className="h-3.5 w-3.5" />
-          </button>
           <span className="text-[10px] text-muted/70">点击事件行展开阶段成员统计</span>
         </div>
       )}
@@ -552,20 +434,10 @@ export function CycleDialog({ tab, params, asOf, onClose }: Props) {
             <button
               onClick={() => void handleRefresh()}
               disabled={editBusy}
-              title="按手动标记的连板龙重跑状态机: 重算各阶段时间与情绪判定, 保留类型标记"
+              title="仅刷新最后一个阶段: 将新增交易日纳入并重新判定龙头与情绪, 不改动历史阶段"
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-btn text-[11px] font-medium text-foreground bg-elevated border border-border hover:bg-elevated/80 transition-colors cursor-pointer disabled:opacity-50"
             >
               <RefreshCw className={cn('h-3.5 w-3.5', editBusy && 'animate-spin')} />刷新
-            </button>
-          )}
-          {data && !loading && (
-            <button
-              onClick={() => void handleResetStages()}
-              disabled={editBusy}
-              title="丢弃全部手动修改 (含阶段划分), 由后端算法重新生成各阶段"
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-btn text-[11px] font-medium text-foreground bg-elevated border border-border hover:bg-elevated/80 transition-colors cursor-pointer disabled:opacity-50"
-            >
-              <RotateCcw className="h-3.5 w-3.5" />恢复默认
             </button>
           )}
           <button
@@ -578,154 +450,6 @@ export function CycleDialog({ tab, params, asOf, onClose }: Props) {
       </div>
     </Modal>
 
-    {/* 阶段设置页面: 手动划分各阶段起止与锚定龙头 */}
-    {showStageSettings && (
-      <Modal
-        onClose={closeStageSettings}
-        labelledBy="concept-leader-stage-settings-title"
-        overlayClassName="fixed inset-0 z-[60] flex items-center justify-center bg-black/50 backdrop-blur-sm"
-        panelClassName="w-[92vw] max-w-[860px] max-h-[85vh] bg-surface border border-border rounded-card shadow-xl flex flex-col"
-      >
-        <div className="flex items-center gap-2 border-b border-border px-4 py-2.5 shrink-0">
-          <Settings2 className="h-4 w-4 text-accent shrink-0" />
-          <span id="concept-leader-stage-settings-title" className="text-sm font-medium text-foreground">
-            阶段设置
-          </span>
-          <span className="text-[10px] text-muted truncate">
-            {tab.label} · 保存后按给定区间与锚定龙头重新构建各阶段
-          </span>
-          <button
-            aria-label="关闭"
-            onClick={closeStageSettings}
-            className="ml-auto p-1 rounded hover:bg-elevated transition-colors cursor-pointer"
-          >
-            <X className="h-4 w-4 text-muted" />
-          </button>
-        </div>
-        <div className="flex-1 min-h-0 overflow-auto px-4 py-3">
-          <table className="w-full border-collapse text-[11px]">
-            <thead>
-              <tr className="border-b border-border/60 text-left text-muted">
-                <th className="px-1.5 py-1.5 font-medium w-36">阶段名称</th>
-                <th className="px-1.5 py-1.5 font-medium w-40">开始时间</th>
-                <th className="px-1.5 py-1.5 font-medium w-40">结束时间</th>
-                <th className="px-1.5 py-1.5 font-medium">锚定龙头</th>
-                <th className="w-8" />
-              </tr>
-            </thead>
-            <tbody>
-              {(stageDraft ?? []).map((r, i) => (
-                <tr key={i} className="border-b border-border/30 last:border-0">
-                  <td className="px-1 py-1">
-                    <input
-                      value={r.name}
-                      disabled={loading}
-                      placeholder={`阶段${i + 1}`}
-                      onChange={e => updateDraftRow(i, { name: e.target.value })}
-                      className="w-full rounded border border-border bg-elevated/60 px-1.5 py-1 text-[11px] text-foreground outline-none focus:border-accent/60 disabled:opacity-50"
-                    />
-                  </td>
-                  <td className="px-1 py-1">
-                    <input
-                      type="date"
-                      value={r.start}
-                      disabled={loading}
-                      onChange={e => updateDraftRow(i, { start: e.target.value })}
-                      className="w-full rounded border border-border bg-elevated/60 px-1 py-1 text-[11px] text-foreground outline-none focus:border-accent/60 disabled:opacity-50"
-                    />
-                  </td>
-                  <td className="px-1 py-1">
-                    <input
-                      type="date"
-                      value={r.end}
-                      disabled={loading}
-                      onChange={e => updateDraftRow(i, { end: e.target.value })}
-                      className="w-full rounded border border-border bg-elevated/60 px-1 py-1 text-[11px] text-foreground outline-none focus:border-accent/60 disabled:opacity-50"
-                    />
-                  </td>
-                  <td className="px-1 py-1">
-                    <input
-                      value={r.leader}
-                      disabled={loading}
-                      list="cycle-stage-leader-options"
-                      placeholder="代码 / 名称 / 留空按当日最高板自动选"
-                      onChange={e => updateDraftRow(i, { leader: e.target.value })}
-                      className="w-full rounded border border-border bg-elevated/60 px-1.5 py-1 text-[11px] text-foreground outline-none focus:border-accent/60 disabled:opacity-50"
-                    />
-                  </td>
-                  <td className="px-1 py-1">
-                    <button
-                      onClick={() => removeStageRow(i)}
-                      disabled={loading}
-                      title="删除该阶段"
-                      className="p-1 rounded text-muted hover:text-danger transition-colors cursor-pointer disabled:opacity-50"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </button>
-                  </td>
-                </tr>
-              ))}
-              {(stageDraft ?? []).length === 0 && (
-                <tr>
-                  <td colSpan={5} className="px-2 py-6 text-center text-[11px] text-muted">
-                    暂无阶段记录, 点击下方「添加阶段」开始划分
-                  </td>
-                </tr>
-              )}
-            </tbody>
-          </table>
-          <datalist id="cycle-stage-leader-options">
-            {leaderOptions.map(o => (
-              <option key={o.symbol} value={o.symbol}>{o.label}</option>
-            ))}
-          </datalist>
-          <p className="mt-2 text-[10px] text-muted/80">
-            锚定龙头支持完整代码 / 代码前缀 / 名称; 留空则按开始日题材内最高板自动选定。区间按交易日闭区间生效, 不可重叠。
-          </p>
-          {editError && (
-            <div className="mt-2 flex items-start gap-1.5 rounded border border-danger/30 bg-danger/10 px-2 py-1.5 text-[11px] text-danger">
-              <AlertCircle className="mt-px h-3.5 w-3.5 shrink-0" />
-              <span>{editError}</span>
-            </div>
-          )}
-        </div>
-        <div className="flex items-center gap-2 border-t border-border px-4 py-2.5 shrink-0">
-          {stageDefs.length > 0 && (
-            <button
-              onClick={handleResetStages}
-              disabled={loading || editBusy}
-              className="inline-flex items-center gap-1 px-2 py-1.5 rounded-btn text-[11px] text-muted hover:text-foreground transition-colors cursor-pointer disabled:opacity-50"
-            >
-              <RotateCcw className="h-3 w-3" />恢复自动划分
-            </button>
-          )}
-          <button
-            onClick={addStageRow}
-            disabled={loading}
-            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-btn text-[11px] text-foreground bg-elevated border border-border hover:bg-elevated/80 transition-colors cursor-pointer disabled:opacity-50"
-          >
-            <Plus className="h-3 w-3" />添加阶段
-          </button>
-          <div className="ml-auto flex items-center gap-2">
-            <button
-              onClick={closeStageSettings}
-              disabled={loading}
-              className="px-3 py-1.5 rounded-btn text-[11px] text-muted hover:text-foreground transition-colors cursor-pointer disabled:opacity-50"
-            >
-              取消
-            </button>
-            <button
-              onClick={handleSaveStages}
-              disabled={loading || editBusy}
-              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-btn text-[11px] font-medium text-white bg-accent hover:bg-accent/90 transition-colors cursor-pointer disabled:opacity-50"
-            >
-              保存并重建
-            </button>
-          </div>
-        </div>
-      </Modal>
-    )}
-    </>
   )
 }
 
@@ -920,7 +644,7 @@ function CycleEventRows({
                         <table className="w-full border-collapse text-[11px]">
                           <thead>
                             <tr className="border-b border-border/60">
-                              <th colSpan={6} className="px-2 py-1 text-left text-[10px] font-medium text-muted">
+                              <th colSpan={5} className="px-2 py-1 text-left text-[10px] font-medium text-muted">
                                 阶段{stage.stage}{stage.name ? ` · ${stage.name}` : ''} · {stage.status} · 统计区间 {fmtMD(stage.start)} ~ {fmtMD(ev.date)}
                                 {baseDay ? ` · 涨幅基准 ${fmtMD(baseDay)} 收盘` : ''}
                               </th>
@@ -931,7 +655,6 @@ function CycleEventRows({
                               <th className="px-2 py-1.5 font-medium">类型</th>
                               <th className="px-2 py-1.5 font-medium text-right">涨停次数</th>
                               <th className="px-2 py-1.5 font-medium text-right">涨幅</th>
-                              <th className="px-2 py-1.5 font-medium">操作</th>
                             </tr>
                           </thead>
                           <tbody>
@@ -939,21 +662,6 @@ function CycleEventRows({
                               <tr key={s.member.symbol} className="border-b border-border/30 last:border-0 hover:bg-elevated/40">
                                 <td className="px-2 py-1 whitespace-nowrap text-muted">{s.member.code}</td>
                                 <td className="px-2 py-1 whitespace-nowrap text-foreground">{s.member.name}</td>
-                                <td className="px-2 py-1 whitespace-nowrap">
-                                  <span
-                                    className={cn('font-medium', s.marked ? 'text-accent' : 'text-foreground/80')}
-                                    title={s.marked ? '手动标记' : '自动判定'}
-                                  >
-                                    {ROLE_LABEL[s.effRole] ?? s.effRole}
-                                  </span>
-                                </td>
-                                <td className="px-2 py-1 whitespace-nowrap text-right text-muted">
-                                  {s.limitUps ?? s.member.limit_count}
-                                </td>
-                                <td className={cn('px-2 py-1 whitespace-nowrap text-right font-medium',
-                                  (s.ret ?? s.member.ret ?? 0) >= 0 ? 'text-red-400' : 'text-emerald-400')}>
-                                  {fmtPct(s.ret ?? s.member.ret)}
-                                </td>
                                 <td className="px-2 py-1 whitespace-nowrap">
                                   <select
                                     value={s.marked ? s.effRole : ''}
@@ -966,14 +674,24 @@ function CycleEventRows({
                                         role: e.target.value || null,
                                       },
                                     })}
-                                    title="标记类型 (恢复自动 = 跟随算法判定; 标记连板龙会切换该阶段龙头)"
-                                    className="rounded border border-border bg-elevated/60 px-1 py-0.5 text-[10px] text-foreground disabled:opacity-50"
+                                    title="变更类型 (恢复自动 = 跟随算法判定; 标记连板龙会切换该阶段龙头)"
+                                    className={cn(
+                                      'rounded border border-border bg-elevated/60 px-1 py-0.5 text-[10px] disabled:opacity-50',
+                                      s.marked ? 'text-accent' : 'text-foreground/80',
+                                    )}
                                   >
                                     <option value="">自动·{ROLE_LABEL[s.member.role] ?? s.member.role}</option>
                                     {ROLE_TYPES.map(r => (
                                       <option key={r} value={r}>{ROLE_LABEL[r]}</option>
                                     ))}
                                   </select>
+                                </td>
+                                <td className="px-2 py-1 whitespace-nowrap text-right text-muted">
+                                  {s.limitUps ?? s.member.limit_count}
+                                </td>
+                                <td className={cn('px-2 py-1 whitespace-nowrap text-right font-medium',
+                                  (s.ret ?? s.member.ret ?? 0) >= 0 ? 'text-red-400' : 'text-emerald-400')}>
+                                  {fmtPct(s.ret ?? s.member.ret)}
                                 </td>
                               </tr>
                             ))}

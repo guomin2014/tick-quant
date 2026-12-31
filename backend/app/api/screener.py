@@ -2550,14 +2550,15 @@ def concept_leader_cycle_edit(request: Request, req: ConceptCycleEditRequest):
 
 
 class ConceptCycleRefreshRequest(BaseModel):
-    """接力周期刷新: 按记录中手动标记的连板龙重跑状态机。"""
+    """接力周期刷新: 将新增交易日并入最后一个阶段并重新判定。"""
 
     fingerprint: str
 
 
 @router.post("/concept-leader/cycle/refresh")
 def concept_leader_cycle_refresh(request: Request, req: ConceptCycleRefreshRequest):
-    """按修改后的龙头刷新各阶段: 重跑状态机 (阶段时间/情绪判定重算),
+    """刷新最后一个周期/阶段: 将窗口推进至最新交易日 (纳入新增日期),
+    重新判定最后阶段龙头与情绪; 最后一个阶段之前的链/阶段/事件保持旧记录不变。
     成员类型标记 (manual_role) 按 (链,阶段,标的) 保留。
     """
     import json as _json
@@ -2586,10 +2587,14 @@ def concept_leader_cycle_refresh(request: Request, req: ConceptCycleRefreshReque
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-    record = _build_cycle_record(
+    saved_window_days = int(saved.get("window_days") or 30)
+    effective_window_days = concept_cycle.refresh_window_days(
+        repo, old, saved_window_days,
+    )
+    fresh = _build_cycle_record(
         repo,
         tab_key=str(old.get("tab_key") or saved.get("tab_key") or ""),
-        window_days=int(saved.get("window_days") or 30),
+        window_days=effective_window_days,
         recent_days=int(saved.get("recent_days") or 3),
         leader_days=int(saved.get("leader_days") or 5),
         top_n=int(saved.get("top_n") or 10),
@@ -2600,6 +2605,7 @@ def concept_leader_cycle_refresh(request: Request, req: ConceptCycleRefreshReque
         leader_overrides=concept_cycle.collect_leader_overrides(old),
         manual_stages=saved.get("manual_stages"),
     )
+    record = concept_cycle.merge_refreshed_cycle(old, fresh)
     concept_cycle.reapply_manual_marks(old, record)
     # 指纹按当前逻辑版本重算: 规则升级后刷新结果落在新指纹下,
     # 前端拿到返回的 fingerprint 即可继续编辑

@@ -10,7 +10,12 @@ from types import SimpleNamespace
 
 import polars as pl
 
-from app.services.concept_cycle import _run_machine, build_cycle_analysis
+from app.services.concept_cycle import (
+    _run_machine,
+    build_cycle_analysis,
+    merge_refreshed_cycle,
+    refresh_window_days,
+)
 from app.services.concept_leader import parse_concept_mappings
 
 
@@ -382,7 +387,7 @@ def _write_enriched(root, day: date, rows: list[dict]) -> None:
     ).write_parquet(pdir / "part.parquet")
 
 
-def _write_ext(root, day: date, rows: list[tuple[str, str, str]]) -> None:
+def _write_ext(root, day: date, rows: list[tuple[str, str, str] | tuple[str, str, str, str]]) -> None:
     pdir = root / "ext_data" / "ext_limit_up_concept" / "timeseries" / f"date={day.isoformat()}"
     pdir.mkdir(parents=True, exist_ok=True)
     pl.DataFrame(
@@ -390,6 +395,7 @@ def _write_ext(root, day: date, rows: list[tuple[str, str, str]]) -> None:
             "symbol": [r[0] for r in rows],
             "concept": [r[1] for r in rows],
             "reason": [r[2] for r in rows],
+            "abnormal_reason": [r[3] if len(r) > 3 else "" for r in rows],
             "stock_name": [f"名称{r[0][:6]}" for r in rows],
         }
     ).write_parquet(pdir / "part.parquet")
@@ -524,3 +530,122 @@ def test_concept_tag_switch_resets_cycle_board_streak(tmp_path):
     assert first_event["date"] == days[3].isoformat()
     assert first_event["event"] == "阶段龙头启动"
     assert first_event["boards"] == "1板"
+
+
+def test_event_reason_uses_concept_group_abnormal_reason(tmp_path):
+    """涨停原因取「涨停股池：按概念分组」中本分组行的 abnormal_reason。"""
+    days = _days(date(2026, 12, 1), 3)
+    sym = "000001.SZ"
+    closes = [10.0, 11.0, 12.1]
+    boards = [1, 2, 3]
+    for i, d in enumerate(days):
+        _write_enriched(tmp_path, d, [{"symbol": sym, "close": closes[i], "boards": boards[i]}])
+        rows: list[tuple[str, str, str, str]] = [(sym, "其他概念", "放量涨停", "其他原因")]
+        if i == 0:
+            rows.append((sym, "量子科技", "一字涨停||放量涨停", "量子科技利好"))
+        else:
+            rows.append((sym, "量子科技", "放量涨停", "量子科技利好"))
+        _write_ext(tmp_path, d, rows)
+    _write_instruments(tmp_path, {sym: "测试龙头"})
+
+    repo = SimpleNamespace(store=SimpleNamespace(data_dir=tmp_path))
+    res = build_cycle_analysis(
+        repo,
+        tab_key="concept:量子科技",
+        window_days=len(days),
+        recent_days=1,
+        leader_days=3,
+        top_n=10,
+        mappings=[],
+        excluded_concepts=set(),
+    )
+    assert not res.get("error"), res
+    start = _row(res, days[0].isoformat())
+    assert start["event"] == "阶段龙头启动"
+    assert start["reason"] == "量子科技利好"
+
+
+def test_merge_refreshed_cycle_only_updates_last_stage(tmp_path):
+    """刷新只重算最后一个阶段: 新增交易日并入最后阶段, 历史阶段/事件保持不变。"""
+    all_days = _days(date(2026, 12, 1), 9)
+    old_days = all_days[:8]
+    symbols = ["000001.SZ", "000002.SZ", "000003.SZ"]
+
+    def write_day(day: date, idx: int, with_new_day: bool) -> None:
+        rows = []
+        # A: D0..D2 三连板后断板 (阶段1)
+        a_boards = {0: 1, 1: 2, 2: 3}.get(idx, 0)
+        rows.append({"symbol": symbols[0], "close": 10.0 + idx * 0.1, "boards": a_boards})
+        # B: D3 首板 → D5 三板确认阶段2, D6/D7 继续涨停, 新交易日 D8 断板
+        b_boards = {3: 1, 4: 2, 5: 3, 6: 4, 7: 5}.get(idx, 0)
+        rows.append({"symbol": symbols[1], "close": 10.0 + idx * 0.1, "boards": b_boards})
+        # C: 新交易日 D8 首板, 避免最后阶段直接退潮
+        c_boards = 1 if (with_new_day and idx == 8) else 0
+        rows.append({"symbol": symbols[2], "close": 10.0, "boards": c_boards})
+        _write_enriched(tmp_path, day, rows)
+        ext_rows: list[tuple[str, str, str, str]] = []
+        if a_boards:
+            ext_rows.append((symbols[0], "量子科技", "放量涨停", "A原因"))
+        if b_boards:
+            ext_rows.append((symbols[1], "量子科技", "放量涨停", "B原因"))
+        if c_boards:
+            ext_rows.append((symbols[2], "量子科技", "放量涨停", "C原因"))
+        if ext_rows:
+            _write_ext(tmp_path, day, ext_rows)
+
+    for idx, day in enumerate(old_days):
+        write_day(day, idx, False)
+    _write_instruments(tmp_path, {
+        symbols[0]: "龙头A", symbols[1]: "龙头B", symbols[2]: "龙头C",
+    })
+    repo = SimpleNamespace(store=SimpleNamespace(data_dir=tmp_path))
+    kwargs = dict(
+        tab_key="concept:量子科技",
+        recent_days=1,
+        leader_days=3,
+        top_n=10,
+        mappings=[],
+        excluded_concepts=set(),
+    )
+    old = build_cycle_analysis(repo, window_days=len(old_days), **kwargs)
+    assert not old.get("error"), old
+    old = dict(old)
+    old["window_end"] = old["as_of"]
+    old["params"] = {"window_days": len(old_days), "marker": "old"}
+    old["chains"][0]["stages"][0]["name"] = "旧阶段名"
+    old["events"][0]["event"] = "旧事件"
+    old_stage1 = old["chains"][0]["stages"][0]
+    old_last_start = old["chains"][0]["stages"][-1]["start"]
+    assert [s["stage"] for s in old["chains"][0]["stages"]] == [1, 2]
+    assert old["chains"][0]["stages"][-1]["end"] == old_days[-1].isoformat()
+
+    write_day(all_days[8], 8, True)
+    fresh = build_cycle_analysis(repo, window_days=len(all_days), **kwargs)
+    assert not fresh.get("error"), fresh
+    fresh = dict(fresh)
+    fresh["window_end"] = fresh["as_of"]
+    fresh["params"] = {"window_days": len(all_days)}
+
+    assert refresh_window_days(repo, old, len(old_days)) == len(all_days)
+    merged = merge_refreshed_cycle(old, fresh)
+    stages = merged["chains"][0]["stages"]
+    assert [s["stage"] for s in stages] == [1, 2]
+    # 阶段1完全保留旧记录 (包括人工修改过的名称)
+    assert stages[0]["name"] == "旧阶段名"
+    assert stages[0]["leader"] == old_stage1["leader"]
+    assert stages[0]["start"] == old_stage1["start"]
+    assert stages[0]["end"] == old_stage1["end"]
+    # 最后阶段由新结果刷新: 纳入 D8
+    last = stages[-1]
+    assert last["start"] == old_last_start
+    assert last["end"] == all_days[8].isoformat()
+    assert any(e["date"] == all_days[8].isoformat() for e in merged["events"])
+    assert any(r["date"] == all_days[8].isoformat() for r in merged["daily"])
+    # 历史阶段事件保留旧记录 (旧事件标记仍存在)
+    assert merged["events"][0]["event"] == "旧事件"
+    # 参数保留旧配置, 窗口结束日推进到最新
+    assert merged["params"] == {"window_days": len(old_days), "marker": "old"}
+    assert merged["window_end"] == all_days[8].isoformat()
+    # 成员序列合并旧/新日期, 新交易日股票数据可用
+    assert all_days[8].isoformat() in merged["series"][symbols[2]]["dates"]
+    assert all_days[0].isoformat() in merged["series"][symbols[0]]["dates"]
