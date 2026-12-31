@@ -205,30 +205,36 @@ export function ExtDataStatCard({ config, onDelete, deleting, onEdit }: {
         )}
       </div>
 
-      <div className="mt-auto px-4 pb-4 pt-2.5 border-t border-border/60 space-y-1 text-[11px]">
-        {hasDateRange && (
-          <dl className="mb-2 flex flex-wrap justify-between gap-x-2 gap-y-1.5 border-b border-border/60 pb-2 text-secondary dark:text-muted">
-            <div>
-              <dt>{firstDate === lastDate ? '数据日期' : '起始日期'}</dt>
-              <dd className="mt-0.5 whitespace-nowrap text-xs font-medium tabular-nums text-foreground">
-                <time dateTime={firstDate}>{firstDate}</time>
-              </dd>
-            </div>
-            {firstDate !== lastDate && (
-              <div>
-                <dt>截至日期</dt>
-                <dd className="mt-0.5 whitespace-nowrap text-xs font-medium tabular-nums text-foreground">
-                  <time dateTime={lastDate}>{lastDate}</time>
-                </dd>
-              </div>
-            )}
-          </dl>
-        )}
+      <div className="mt-auto px-4 pb-4 pt-2 border-t border-border/60 space-y-0.5 text-[11px]">
+
         {noHistory && <p className="pb-1 text-secondary dark:text-muted">暂无历史数据</p>}
         <div className="flex items-baseline justify-between gap-3">
           <span className="text-muted shrink-0">标识</span>
           <span className="font-mono text-secondary/80 truncate" title={config.id}>{config.id}</span>
         </div>
+        {hasDateRange && (
+            <div className="space-y-1">
+              <div className="flex items-baseline justify-between gap-3">
+                <span className="text-muted shrink-0">{firstDate === lastDate ? '数据日期' : '起止'}</span>
+                <span className="font-mono text-secondary/80 tabular-nums whitespace-nowrap">
+                <time dateTime={firstDate}>{firstDate}</time>
+                  {firstDate !== lastDate && (
+                      <>
+                      <span> 至 </span><time dateTime={lastDate}>{lastDate}</time>
+                      </>
+                      )}
+                </span>
+              </div>
+              {/*{firstDate !== lastDate && (*/}
+              {/*    <div className="flex items-baseline justify-between gap-3">*/}
+              {/*      <span className="text-muted shrink-0">截至日期</span>*/}
+              {/*      <span className="font-mono text-secondary/80 tabular-nums whitespace-nowrap">*/}
+              {/*        <time dateTime={lastDate}>{lastDate}</time>*/}
+              {/*      </span>*/}
+              {/*    </div>*/}
+              {/*)}*/}
+            </div>
+        )}
         {!hasDateRange && !noHistory && (
           <div className="flex items-baseline justify-between gap-3">
             <span className="text-muted shrink-0">最新</span>
