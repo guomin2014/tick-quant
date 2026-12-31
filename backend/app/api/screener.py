@@ -2194,7 +2194,16 @@ def _cycle_params_dict(
     fade_member_ratio: float = 0.15,
     divergence_break_ratio: float = 0.5,
     divergence_down_ratio: float = 0.05,
-) -> dict[str, int]:
+    trend_mcap: float = 100e8,
+    trend_min_boards: int = 5,
+    aux_count: int = 2,
+    aux_min_ret: float = 0.25,
+    follow_days: int = 5,
+    ice_point_downs: int = 5,
+    climax_ratio: float = 0.5,
+    yizi_min: int = 3,
+    fade_neg_days: int = 2,
+) -> dict[str, Any]:
     return {
         "cycle_window": max(1, min(30, cycle_window)),
         "leader_min_boards": max(1, min(10, leader_min_boards)),
@@ -2207,6 +2216,15 @@ def _cycle_params_dict(
         "fade_member_ratio": max(0.0, min(1.0, fade_member_ratio)),
         "divergence_break_ratio": max(0.0, min(1.0, divergence_break_ratio)),
         "divergence_down_ratio": max(0.0, min(1.0, divergence_down_ratio)),
+        "trend_mcap": max(0.0, trend_mcap),
+        "trend_min_boards": max(1, min(15, trend_min_boards)),
+        "aux_count": max(0, min(5, aux_count)),
+        "aux_min_ret": max(0.0, min(2.0, aux_min_ret)),
+        "follow_days": max(1, min(15, follow_days)),
+        "ice_point_downs": max(1, min(30, ice_point_downs)),
+        "climax_ratio": max(0.1, min(1.0, climax_ratio)),
+        "yizi_min": max(1, min(10, yizi_min)),
+        "fade_neg_days": max(1, min(10, fade_neg_days)),
     }
 
 
@@ -2248,6 +2266,15 @@ def concept_leader_cycle_get(
     fade_member_ratio: float = Query(0.15, ge=0.0, le=1.0),
     divergence_break_ratio: float = Query(0.5, ge=0.0, le=1.0),
     divergence_down_ratio: float = Query(0.05, ge=0.0, le=1.0),
+    trend_mcap: float = Query(100e8, ge=0.0),
+    trend_min_boards: int = Query(5, ge=1, le=15),
+    aux_count: int = Query(2, ge=0, le=5),
+    aux_min_ret: float = Query(0.25, ge=0.0, le=2.0),
+    follow_days: int = Query(5, ge=1, le=15),
+    ice_point_downs: int = Query(5, ge=1, le=30),
+    climax_ratio: float = Query(0.5, ge=0.1, le=1.0),
+    yizi_min: int = Query(3, ge=1, le=10),
+    fade_neg_days: int = Query(2, ge=1, le=10),
 ):
     """读取本地缓存的题材接力周期分析; 无缓存返回 found=false。
 
@@ -2270,7 +2297,9 @@ def concept_leader_cycle_get(
         cycle_window, leader_min_boards, relay_min_boards, oscillation_days,
         down_streak, fade_limit_downs, divergence_min_breaks,
         divergence_min_downs, fade_member_ratio, divergence_break_ratio,
-        divergence_down_ratio,
+        divergence_down_ratio, trend_mcap, trend_min_boards, aux_count,
+        aux_min_ret, follow_days, ice_point_downs, climax_ratio, yizi_min,
+        fade_neg_days,
     )
     fp = _concept_cycle_fingerprint(params, cycle)
     record = concept_cycle.load_cycle(request.app.state.repo.store.data_dir, fp)
@@ -2301,6 +2330,15 @@ class ConceptLeaderCycleRequest(BaseModel):
     fade_member_ratio: float = 0.15
     divergence_break_ratio: float = 0.5
     divergence_down_ratio: float = 0.05
+    trend_mcap: float = 100e8
+    trend_min_boards: int = 5
+    aux_count: int = 2
+    aux_min_ret: float = 0.25
+    follow_days: int = 5
+    ice_point_downs: int = 5
+    climax_ratio: float = 0.5
+    yizi_min: int = 3
+    fade_neg_days: int = 2
 
 
 @router.post("/concept-leader/cycle")
@@ -2329,7 +2367,9 @@ def concept_leader_cycle_post(request: Request, req: ConceptLeaderCycleRequest):
         req.oscillation_days, req.down_streak, req.fade_limit_downs,
         req.divergence_min_breaks, req.divergence_min_downs,
         req.fade_member_ratio, req.divergence_break_ratio,
-        req.divergence_down_ratio,
+        req.divergence_down_ratio, req.trend_mcap, req.trend_min_boards,
+        req.aux_count, req.aux_min_ret, req.follow_days, req.ice_point_downs,
+        req.climax_ratio, req.yizi_min, req.fade_neg_days,
     )
 
     try:

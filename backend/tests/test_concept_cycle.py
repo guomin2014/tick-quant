@@ -107,29 +107,25 @@ def test_stage_start_first_board_monotonic_and_one_row_per_date():
     days = _days(date(2026, 12, 1), 10)
     iso = [d.isoformat() for d in days]
     specs = {
-        # A: D0 首板 → D3 4板 → D4 断板 (大跌，卡位)
+        # A: D0..D2 三连板 → D3 断板
         "A": {
             0: {"up": True, "boards": 1, "pct": 0.10},
             1: {"up": True, "boards": 2, "pct": 0.10},
             2: {"up": True, "boards": 3, "pct": 0.10},
-            3: {"up": True, "boards": 4, "pct": 0.10},
-            4: {"pct": -0.07},
+            3: {"pct": 0.01},
         },
-        # B: 断板日 2板候选 → D6 4板确认
+        # B: 断板日首板 → D5 三板确认接力
         "B": {
             3: {"up": True, "boards": 1, "pct": 0.10},
             4: {"up": True, "boards": 2, "pct": 0.10},
             5: {"up": True, "boards": 3, "pct": 0.10},
-            6: {"up": True, "boards": 4, "pct": 0.10},
-            7: {"pct": 0.01},
+            6: {"pct": 0.01},
         },
-        # C: 断板日 1板候选 → 下一断板日 D7 已达 4板 (补位)
+        # C: 断板日首板 → D9 三板确认 (窗口结束仍在观察期)
         "C": {
-            4: {"up": True, "boards": 1, "pct": 0.10},
-            5: {"up": True, "boards": 2, "pct": 0.10},
-            6: {"up": True, "boards": 3, "pct": 0.10},
-            7: {"up": True, "boards": 4, "pct": 0.10},
-            8: {"pct": 0.02},
+            6: {"up": True, "boards": 1, "pct": 0.10},
+            7: {"up": True, "boards": 2, "pct": 0.10},
+            8: {"up": True, "boards": 3, "pct": 0.10},
         },
     }
     res = _run(days, specs)
@@ -139,38 +135,37 @@ def test_stage_start_first_board_monotonic_and_one_row_per_date():
     # 阶段只能增长
     stages = [e["stage"] for e in res["events"]]
     assert all(a <= b for a, b in pairwise(stages))
-    assert stages == [1, 1, 2, 2, 2, 3, 3, 3]
+    assert stages == [1, 1, 1, 2, 2, 2, 3, 3, 3, 3]
 
     stages_meta = res["chains"][0]["stages"]
     assert [(s["stage"], s["leader"], s["start"], s["end"]) for s in stages_meta] == [
-        (1, "A", iso[0], iso[3]),
-        (2, "B", iso[4], iso[6]),
-        (3, "C", iso[7], iso[9]),
+        (1, "A", iso[0], iso[2]),
+        (2, "B", iso[3], iso[5]),
+        (3, "C", iso[6], iso[9]),
     ]
 
     # 阶段起点 = 龙头首板日
     assert _row(res, iso[0])["event"] == "阶段龙头启动"
     assert _row(res, iso[0])["stage"] == 1
 
-    # 阶段2启动日 = 阶段1龙头断板日, 当日事件为卡位龙启动, 个股只显示新龙头
-    r4 = _row(res, iso[4])
-    assert r4["event"] == "卡位龙启动"
-    assert r4["stage"] == 2
-    assert r4["symbol"] == "B"
-    assert r4["boards"] == "2板"
-    assert any(s["event"] == "龙头断板" and s["symbol"] == "A" for s in r4["sub_events"])
+    # 阶段2起点 = 阶段1龙头断板日 (接力股首板即断板日), 当日为补位龙启动
+    r3 = _row(res, iso[3])
+    assert r3["event"] == "补位龙启动"
+    assert r3["stage"] == 2
+    assert r3["symbol"] == "B"
+    assert r3["boards"] == "1板"
+    assert any(s["event"] == "龙头断板" and s["symbol"] == "A" for s in r3["sub_events"])
 
-    # 3板不确认, 4板才确认
-    assert _row(res, iso[5])["event"].startswith("震荡第")
-    assert _row(res, iso[5])["stage"] == 2  # 新阶段起点后的震荡归入新阶段
+    # 连板 3 板即确认接力
+    r5 = _row(res, iso[5])
+    assert r5["event"] == "候选确认" and r5["symbol"] == "B" and r5["stage"] == 2
+
+    # 阶段3起点 = 阶段2龙头断板日
     r6 = _row(res, iso[6])
-    assert r6["event"] == "候选确认" and r6["symbol"] == "B" and r6["stage"] == 2
-
-    # 阶段3启动日 = 阶段2龙头断板日, 旧龙头未恐慌 → 补位龙启动
-    r7 = _row(res, iso[7])
-    assert r7["event"] == "补位龙启动"
-    assert r7["symbol"] == "C" and r7["stage"] == 3
-    assert r7["boards"] == "4板"
+    assert r6["event"] == "补位龙启动"
+    assert r6["symbol"] == "C" and r6["stage"] == 3
+    r8 = _row(res, iso[8])
+    assert r8["event"] == "候选确认" and r8["symbol"] == "C" and r8["stage"] == 3
 
     # 窗口结束仍处于观察期 → 保持进行中, 不误判退潮
     assert res["chains"][0]["status"] == "进行中"
@@ -241,11 +236,10 @@ def test_oscillation_timeout_without_new_first_board_fades():
             2: {"up": True, "boards": 3, "pct": 0.10},
             3: {"pct": 0.01},
         },
-        # X 断板日 2板候选, 次日 3板后断板 → 未越过 3 板不确认
+        # X 断板日 2板候选, 之后断板消失 → 未达 3 板不确认
         "X": {
             2: {"up": True, "boards": 1, "pct": 0.10},
             3: {"up": True, "boards": 2, "pct": 0.10},
-            4: {"up": True, "boards": 3, "pct": 0.10},
         },
     }
     res = _run(days, specs)
@@ -304,8 +298,9 @@ def test_old_leader_consecutive_limit_down_fades():
     assert res["chains"][0]["status"] == "已退潮"
 
 
-def test_candidate_reaching_three_boards_is_not_confirmed_until_fourth():
-    days = _days(date(2026, 12, 1), 9)
+def test_osc_candidate_not_confirmed_without_strong_signal():
+    """震荡期新首板候选连板达 3 板但未超上一阶段峰值且非一字 → 只算补涨。"""
+    days = _days(date(2026, 12, 1), 14)
     iso = [d.isoformat() for d in days]
     specs = {
         "A": {
@@ -314,34 +309,34 @@ def test_candidate_reaching_three_boards_is_not_confirmed_until_fourth():
             2: {"up": True, "boards": 3, "pct": 0.10},
             3: {"pct": 0.01},
         },
-        # B 断板日 2板 → 次日 3板即断板, 不应确认
+        # B 断板日首板 → D5 三板确认 (阶段2, 峰值3板)
         "B": {
-            2: {"up": True, "boards": 1, "pct": 0.10},
-            3: {"up": True, "boards": 2, "pct": 0.10},
-            4: {"up": True, "boards": 3, "pct": 0.10},
+            3: {"up": True, "boards": 1, "pct": 0.10},
+            4: {"up": True, "boards": 2, "pct": 0.10},
+            5: {"up": True, "boards": 3, "pct": 0.10},
+            6: {"pct": 0.01},
         },
-        # C D4 首板 → D7 4板, D7 确认 (阶段起点回溯到 D4)
+        # C 断板后震荡期 D7 新首板 (非一字) → D9 三板, 未超峰值不确认
         "C": {
-            4: {"up": True, "boards": 1, "pct": 0.10},
-            5: {"up": True, "boards": 2, "pct": 0.10},
-            6: {"up": True, "boards": 3, "pct": 0.10},
-            7: {"up": True, "boards": 4, "pct": 0.10},
+            7: {"up": True, "boards": 1, "pct": 0.10},
+            8: {"up": True, "boards": 2, "pct": 0.10},
+            9: {"up": True, "boards": 3, "pct": 0.10},
         },
     }
     res = _run(days, specs)
-    # B 3板日不确认; C 首板日成为阶段2起点 (当日为主事件补位龙启动)
-    r4 = _row(res, iso[4])
-    assert r4["event"] == "补位龙启动" and r4["symbol"] == "C" and r4["stage"] == 2
-    assert r4["boards"] == "1板"
-    # C 3板日仍不确认
-    assert _row(res, iso[6])["event"].startswith("震荡第")
-    assert _row(res, iso[6])["verdict"] == "震荡"
-    r7 = _row(res, iso[7])
-    assert r7["event"] == "候选确认" and r7["symbol"] == "C" and r7["stage"] == 2
     stages = res["chains"][0]["stages"]
-    assert stages[1]["leader"] == "C"
-    assert stages[1]["start"] == iso[4]  # 新龙头首板日 (非断板日, 因非断板日候选)
-    assert stages[0]["end"] == iso[3]
+    assert stages[1]["leader"] == "B"
+    assert stages[1]["start"] == iso[3]
+    # C 三板日不产生候选确认
+    assert all(
+        not (e["date"] == iso[9] and e["event"] == "候选确认")
+        for e in res["events"]
+    )
+    # C 之后无新首板 → 震荡超时退潮
+    r = _row(res, iso[11])
+    assert r["event"] == "震荡超时无接力"
+    assert r["verdict"] == "退潮"
+    assert res["chains"][0]["status"] == "已退潮"
 
 
 def test_stage_numbering_continues_after_fade_and_new_chain():

@@ -1903,15 +1903,24 @@ export interface ConceptCycleEvent {
   stage: number
   verdict: string
   detail: string
+  /** 当日情绪标签 (启动/发酵/高潮/极致/分化/分歧/冰点/修复) */
+  sentiment?: string
+  /** 当日题材涨停/跌停数 (本组归属口径) */
+  limit_ups?: number | null
+  limit_downs?: number | null
   /** 同日合并前的原始事件明细 (一日期一条记录时保留) */
   sub_events?: ConceptCycleEvent[]
 }
+
+export type ConceptCycleRole =
+  | 'leader' | 'trend' | 'aux' | 'rear' | 'follow'
+  | 'patch' | 'patch_leader' | 'misc'
 
 export interface ConceptCycleMember {
   symbol: string
   name: string
   code: string
-  role: 'leader' | 'follower' | 'rear'
+  role: ConceptCycleRole
   limit_count: number
   max_boards: number
   ret: number | null
@@ -1923,17 +1932,33 @@ export interface ConceptCycleStage {
   leader: string
   start: string
   end: string
+  break_date?: string | null
   peak_boards: number
   peak_date: string
   status: string
   end_kind: string
+  oscillation_days?: number
   members: ConceptCycleMember[]
 }
 
 export interface ConceptCycleChain {
   chain: number
   status: string
+  /** 链级趋势龙 (大市值高标, 跨阶段, 不参与接力), symbol 列表 */
+  trend_leaders?: string[]
   stages: ConceptCycleStage[]
+}
+
+export interface ConceptCycleDaily {
+  date: string
+  chain: number
+  stage: number
+  sentiment: string
+  limit_ups: number
+  limit_downs: number
+  leader?: string | null
+  leader_name?: string
+  leader_boards?: number
 }
 
 export interface ConceptCycleSeries {
@@ -1967,6 +1992,7 @@ export interface ConceptLeaderCycleAnalysis {
   current?: { chain: number | null; stage: number | null; status: string; leader: string | null }
   chains?: ConceptCycleChain[]
   events?: ConceptCycleEvent[]
+  daily?: ConceptCycleDaily[]
   series?: Record<string, ConceptCycleSeries>
   params?: Record<string, any>
 }

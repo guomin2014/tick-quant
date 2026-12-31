@@ -30,8 +30,17 @@ interface Props {
   onClose: () => void
 }
 
-const ROLE_LABEL: Record<string, string> = { leader: '龙头', follower: '跟风', rear: '后排' }
-const ROLE_ORDER: Record<string, number> = { leader: 0, follower: 1, rear: 2 }
+const ROLE_LABEL: Record<string, string> = {
+  leader: '龙头', trend: '趋势龙', aux: '辅龙', rear: '后排',
+  follow: '跟风', patch_leader: '补涨龙', patch: '补涨', misc: '杂毛',
+}
+const ROLE_ORDER: Record<string, number> = {
+  leader: 0, trend: 1, aux: 2, rear: 3,
+  follow: 4, patch_leader: 5, patch: 6, misc: 7,
+}
+const ROLE_GROUPS = ['leader', 'trend', 'aux', 'rear', 'follow', 'patch_leader', 'patch', 'misc'] as const
+/** 展示连板数 (而非涨停次数) 的角色 */
+const BOARD_ROLES = new Set(['leader', 'trend', 'patch_leader'])
 
 interface MemberStat {
   member: ConceptCycleMember
@@ -285,6 +294,7 @@ export function CycleDialog({ tab, params, asOf, onClose }: Props) {
                   <th className="px-2 py-1.5 font-medium">事件</th>
                   <th className="px-2 py-1.5 font-medium">个股</th>
                   <th className="px-2 py-1.5 font-medium">板数</th>
+                  <th className="px-2 py-1.5 font-medium">情绪</th>
                   <th className="px-2 py-1.5 font-medium">涨停原因</th>
                   <th className="px-2 py-1.5 font-medium">阶段</th>
                   <th className="px-2 py-1.5 font-medium">判定</th>
@@ -349,13 +359,17 @@ function CycleEventRows({
   const verdictColor =
     ev.verdict === '退潮' || ev.verdict === '窗口失效'
       ? 'text-danger'
-      : ev.verdict === '确认' || ev.verdict === '启动'
+      : ev.verdict === '确认' || ev.verdict === '启动' || ev.verdict === '高潮' || ev.verdict === '极致'
         ? 'text-red-400'
         : ev.verdict === '分化'
           ? 'text-orange-400'
-          : ev.verdict === '分歧' || ev.verdict === '进入窗口' || ev.verdict === '启动观察' || ev.verdict === '震荡'
-            ? 'text-amber-400'
-            : 'text-muted'
+          : ev.verdict === '冰点'
+            ? 'text-sky-400'
+            : ev.verdict === '修复'
+              ? 'text-emerald-400'
+              : ev.verdict === '分歧' || ev.verdict === '发酵' || ev.verdict === '进入窗口' || ev.verdict === '启动观察' || ev.verdict === '震荡'
+                ? 'text-amber-400'
+                : 'text-muted'
   const statsByStage = useMemo(() => {
     if (!open) return [] as { stage: ConceptCycleStage; stats: MemberStat[] }[]
     return stages.map(stage => ({
@@ -389,6 +403,18 @@ function CycleEventRows({
           )}
         </td>
         <td className="px-2 py-1.5 whitespace-nowrap text-muted">{ev.boards ?? '—'}</td>
+        <td className="px-2 py-1.5 whitespace-nowrap">
+          {ev.sentiment ? (
+            <span className="text-foreground/90" title={`涨停${ev.limit_ups ?? '—'} 跌停${ev.limit_downs ?? '—'}`}>
+              {ev.sentiment}
+              <span className="ml-1 text-[10px] text-muted">
+                涨{ev.limit_ups ?? '—'}跌{ev.limit_downs ?? '—'}
+              </span>
+            </span>
+          ) : (
+            <span className="text-muted">—</span>
+          )}
+        </td>
         <td className="px-2 py-1.5 max-w-[220px] truncate text-muted" title={ev.reason || undefined}>
           {ev.reason || '—'}
         </td>
@@ -428,7 +454,7 @@ function CycleEventRows({
                       <div className="py-1 text-[10px] text-muted">阶段内暂无涨停成员</div>
                     ) : (
                       <div className="grid grid-cols-1 gap-2 md:grid-cols-3">
-                        {(['leader', 'follower', 'rear'] as const).map(role => {
+                        {ROLE_GROUPS.map(role => {
                           const rows = stats.filter(s => s.member.role === role)
                           if (!rows.length) return null
                           return (
@@ -446,7 +472,7 @@ function CycleEventRows({
                                           <span className="ml-1 text-muted/60">{s.member.code}</span>
                                         </td>
                                         <td className="px-2 py-1 whitespace-nowrap text-right text-muted">
-                                          {role === 'leader'
+                                          {BOARD_ROLES.has(role)
                                             ? `${s.boards ?? s.member.max_boards}板`
                                             : `${s.limitUps ?? s.member.limit_count}次`}
                                         </td>

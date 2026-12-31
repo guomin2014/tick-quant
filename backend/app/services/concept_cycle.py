@@ -9,14 +9,16 @@
 - 阶段终点: L_i 断板日 (收盘未涨停) 或失去领涨日 (他票板数反超);
   有下一阶段时终点 = 新阶段起点前一个交易日, 否则震荡期归入本阶段。
 - 断板后进入震荡观察:
-  - 候选 R: 断板日 boards∈{1,2} 的标的, 或震荡期间新出生的首板 (boards==1);
-    断板日已 ≥3 板的并行股不算候选。
-  - R 晋级越过 relay_min_boards (默认3, 即 ≥4 板) 且板数唯一最高 → 确认接力;
-    同板数并列时顺延观察, 直到板数拉开或窗口收尾。
-  - 非候选标的连板 > relay_min_boards (即越过3板) 同样可确认接力。
-  - 无标的越过 3 板的时段只算阶段震荡 (不做分歧/分化细分)。
-  - 退潮条件仅两条: 旧龙头连续跌停 >= down_streak, 或连续震荡超过
-    oscillation_days 日且期间无新首板诞生。
+  - 候选 R: 断板日 boards∈{1,2} 的低位标的 (break 来源), 或震荡期间新出生的
+    首板 (osc 来源); 断板日已 ≥3 板的并行股不算候选。
+  - 接力确认: 候选连板 >= relay_min_boards (默认3, 即连板3天) 且板数唯一最高;
+    osc 来源还需强信号 —— 出生即一字板或连板超过上一阶段峰值, 否则只算补涨。
+  - 趋势龙 (大流通市值 + 高连板 + 多段涨停) 不参与接力/龙头竞选。
+  - 退潮条件: 旧龙头连续跌停 >= down_streak; 连续震荡超过 oscillation_days
+    日且期间无新首板; 或旧龙头连续负反馈 (跌幅 <= fade_neg_pct) 且无连板接力。
+  - 每个阶段区间内每个交易日输出情绪标签 (启动/冰点/分歧/修复/极致/高潮/发酵/分化)
+    及涨停/跌停数; 阶段成员按 梯队角色 (主龙/趋势龙/辅龙/后排/跟风/补涨/补涨龙/杂毛)
+    分组。
   - 新阶段于旧龙头断板日启动 (或新龙头首板日), 当日事件为卡位龙/补位龙启动;
     确认进入新阶段后, 观测期内事件归入新阶段且个股列只显示龙头。
   - 数据窗口结束仍未退潮/确认 → 保持进行中。
@@ -73,7 +75,7 @@ def params_fingerprint(
 ) -> str:
     payload = {
         # 状态机口径版本: 规则变更时递增, 使旧缓存自动失效
-        "logic_version": 11,
+        "logic_version": 12,
         "tab_key": tab_key,
         "window_days": window_days,
         "recent_days": recent_days,
@@ -323,6 +325,18 @@ def build_cycle_analysis(
     fade_member_ratio: float = 0.15,
     divergence_break_ratio: float = 0.5,
     divergence_down_ratio: float = 0.05,
+    trend_mcap: float = 100e8,
+    trend_min_boards: int = 5,
+    trend_min_runs: int = 2,
+    aux_count: int = 2,
+    aux_min_ret: float = 0.25,
+    follow_days: int = 5,
+    ice_point_downs: int = 5,
+    climax_ratio: float = 0.5,
+    climax_min_ups: int = 5,
+    yizi_min: int = 3,
+    fade_neg_days: int = 2,
+    fade_neg_pct: float = -0.05,
 ) -> dict[str, Any]:
     """构建题材接力周期分析; 失败返回 {"error": ...}。"""
     svc = ConceptLeaderService(repo)
@@ -487,6 +501,18 @@ def build_cycle_analysis(
         fade_member_ratio=fade_member_ratio,
         divergence_break_ratio=divergence_break_ratio,
         divergence_down_ratio=divergence_down_ratio,
+        trend_mcap=trend_mcap,
+        trend_min_boards=trend_min_boards,
+        trend_min_runs=trend_min_runs,
+        aux_count=aux_count,
+        aux_min_ret=aux_min_ret,
+        follow_days=follow_days,
+        ice_point_downs=ice_point_downs,
+        climax_ratio=climax_ratio,
+        climax_min_ups=climax_min_ups,
+        yizi_min=yizi_min,
+        fade_neg_days=fade_neg_days,
+        fade_neg_pct=fade_neg_pct,
         analysis_start=analysis_start,
     )
 
@@ -511,6 +537,15 @@ def build_cycle_analysis(
             "fade_member_ratio": fade_member_ratio,
             "divergence_break_ratio": divergence_break_ratio,
             "divergence_down_ratio": divergence_down_ratio,
+            "trend_mcap": trend_mcap,
+            "trend_min_boards": trend_min_boards,
+            "aux_count": aux_count,
+            "aux_min_ret": aux_min_ret,
+            "follow_days": follow_days,
+            "ice_point_downs": ice_point_downs,
+            "climax_ratio": climax_ratio,
+            "yizi_min": yizi_min,
+            "fade_neg_days": fade_neg_days,
         },
         **analysis,
     }
@@ -594,6 +629,18 @@ def _run_machine(
     fade_member_ratio: float,
     divergence_break_ratio: float,
     divergence_down_ratio: float,
+    trend_mcap: float = 100e8,
+    trend_min_boards: int = 5,
+    trend_min_runs: int = 2,
+    aux_count: int = 2,
+    aux_min_ret: float = 0.25,
+    follow_days: int = 5,
+    ice_point_downs: int = 5,
+    climax_ratio: float = 0.5,
+    climax_min_ups: int = 5,
+    yizi_min: int = 3,
+    fade_neg_days: int = 2,
+    fade_neg_pct: float = -0.05,
     analysis_start: str = "",
 ) -> dict[str, Any]:
     """核心状态机。返回 {chains, events, current, overview, series}。
@@ -638,12 +685,48 @@ def _run_machine(
         _boards_cache[key] = cnt
         return cnt
 
+    def _holds(sym: str, d: str) -> bool:
+        """龙头序列「视为延续」: 涨停且归属本组, 或当日炸板且收红。
+
+        炸板未回封但收红 (如开盘一字尾盘炸板) 不打断龙头序列,
+        只影响起点回溯, 不计入连板数。
+        """
+        cell = series[sym].get(d)
+        if not cell:
+            return False
+        if cell.get("up") and participates(sym, d):
+            return True
+        pct = cell.get("pct")
+        return bool(cell.get("zhaban")) and (pct is None or pct > 0)
+
+    _seq_cache: dict[tuple[str, str], int] = {}
+
+    def seq_days(sym: str, d: str) -> int:
+        """本轮涨停序列的活跃交易日数 (炸板收红日计入, 但不计连板数)。
+
+        与 boards_on 的区别: boards_on 是严格连板数 (炸板即归零),
+        seq_days 度量「本轮起涨以来持续活跃的天数」, 用于龙头高度比较,
+        避免龙头炸板一天后被低板杂毛误判失领。
+        """
+        key = (sym, d)
+        if key in _seq_cache:
+            return _seq_cache[key]
+        i = day_idx[d]
+        cnt = 0
+        while i >= 0:
+            dd = cal_days[i]
+            if not _holds(sym, dd):
+                break
+            cnt += 1
+            i -= 1
+        _seq_cache[key] = cnt
+        return cnt
+
     def run_start_idx(sym: str, idx: int) -> int:
-        """从 cal 下标 idx 向前找该股涨停序列的起点。"""
+        """从 cal 下标 idx 向前找该股涨停序列的起点 (炸板收红日不断开)。"""
         while idx > 0:
             prev = cal_days[idx - 1]
-            cell = series[sym].get(prev)
-            if not cell or not cell.get("up") or not participates(sym, prev):
+            if not _holds(sym, prev):
                 break
             idx -= 1
         return idx
@@ -657,9 +740,52 @@ def _run_machine(
                 m[sym] = boards_on(sym, d)
         part_boards[d] = m
 
+    # ---- 趋势龙预识别: 大流通市值 + 高连板 + 多段涨停, 不参与接力/龙头竞选 ----
+    def _limit_run_count(sym: str) -> int:
+        runs = 0
+        in_run = False
+        for d in cal_days:
+            cell = series[sym].get(d)
+            ok = bool(cell and cell.get("up") and participates(sym, d))
+            if ok and not in_run:
+                runs += 1
+            in_run = ok
+        return runs
+
+    def _is_yizi_cell(cell: dict[str, Any] | None) -> bool:
+        if not cell:
+            return False
+        if "一字" in str(cell.get("ltype") or ""):
+            return True
+        return str(cell.get("limit_time") or "") in ("09:25", "09:26", "09:27")
+
+    trend_syms: set[str] = set()
+    if trend_mcap > 0 and trend_min_boards > 0:
+        for sym in universe:
+            peak = 0
+            fmv_max = 0.0
+            for d in iso_days:
+                cell = series[sym].get(d) or {}
+                if participates(sym, d):
+                    b = boards_on(sym, d)
+                    if b > peak:
+                        peak = b
+                f = cell.get("fmv")
+                if f and float(f) > fmv_max:
+                    fmv_max = float(f)
+            if (
+                peak >= trend_min_boards
+                and fmv_max >= trend_mcap
+                and _limit_run_count(sym) >= trend_min_runs
+            ):
+                trend_syms.add(sym)
+
     def theme_top_on(d: str) -> tuple[str | None, int]:
-        """当日题材最高板标的; tie-break: 板数 → 最早领涨(序列起点早) → 代码。"""
-        m = part_boards.get(d) or {}
+        """当日题材最高板标的 (趋势龙除外); tie-break: 板数 → 最早领涨 → 代码。"""
+        m = {
+            s: b for s, b in (part_boards.get(d) or {}).items()
+            if s not in trend_syms
+        }
         if not m:
             return None, 0
         top = max(m.values())
@@ -700,8 +826,7 @@ def _run_machine(
         end = i
         while end < win_hi:
             nxt = cal_days[end + 1]
-            cell = series[sym].get(nxt)
-            if not cell or not cell.get("up") or not participates(sym, nxt):
+            if not _holds(sym, nxt):
                 break
             end += 1
         return start, end, end - start + 1
@@ -714,7 +839,10 @@ def _run_machine(
         (如 12-04 格尔软件/大唐电信同为3板, 格尔后续4板且更早封板)。
         """
         day_boards = part_boards.get(d) or {}
-        cands = [s for s, b in day_boards.items() if b >= leader_min_boards]
+        cands = [
+            s for s, b in day_boards.items()
+            if b >= leader_min_boards and s not in trend_syms
+        ]
         if not cands:
             return None
 
@@ -748,20 +876,27 @@ def _run_machine(
     def _find_confirm(
         dk: str,
         day_boards: dict[str, int],
-        pending: dict[str, tuple[str, int]],
+        pending: dict[str, tuple[str, int, str, bool]],
         lead_sym: str,
+        prev_peak: int,
         is_last: bool,
     ) -> tuple[str, int] | None:
-        """候选/并行高标越过 relay_min_boards 且板数唯一最高 → 确认接力。"""
-        qual = [
-            (s, day_boards.get(s, 0)) for s, (od, ob) in pending.items()
-            if day_boards.get(s, 0) > relay_min_boards
-            and day_boards.get(s, 0) > ob
-        ]
-        qual += [
-            (s, b) for s, b in day_boards.items()
-            if s != lead_sym and s not in pending and b > relay_min_boards
-        ]
+        """接力确认: 候选连板 >= relay_min_boards (默认3, 即连板3天)。
+
+        pending 条目为 (观察日, 观察时板数, 来源, 一字标记):
+        - break 来源 (断板日 boards∈{1,2} 的低位股): 达到阈值即确认;
+        - osc 来源 (断板后震荡期新出生首板): 还需强信号 —— 出生即一字板,
+          或连板数超过上一阶段峰值, 否则只算补涨不启动新阶段。
+        趋势龙不进入候选, 天然不会被确认。
+        """
+        qual: list[tuple[str, int]] = []
+        for s, (_od, _ob, origin, yizi) in pending.items():
+            b = day_boards.get(s, 0)
+            if b < relay_min_boards or s in trend_syms:
+                continue
+            if origin == "osc" and not yizi and b <= prev_peak:
+                continue
+            qual.append((s, b))
         if not qual:
             return None
         top_b = max(b for _, b in qual)
@@ -816,7 +951,7 @@ def _run_machine(
             stage_no = stage_counter
             next_stage_no = stage_no + 1
             # 阶段起点 = max(龙头本轮涨停序列首日, 阶段下限);
-            # 接力股常在旧龙头断板前已起涨 (一字板/并行连板), 起点截断到断板日
+            # 接力股可在旧龙头断板前已起涨 (卡位/一字板), 起点允许早于断板日
             rs = max(run_start_idx(lead_sym, cursor), stage_floor_idx)
             rs = min(rs, win_hi)
             stage_start_idx = rs
@@ -831,9 +966,7 @@ def _run_machine(
             j = cursor
             while j <= win_hi:
                 dj = cal_days[j]
-                up = participates(lead_sym, dj) and bool(
-                    (series[lead_sym].get(dj) or {}).get("up")
-                )
+                up = _holds(lead_sym, dj)
                 if not up:
                     broke = True
                     end_idx = j
@@ -845,9 +978,12 @@ def _run_machine(
                 other_top, other_b = theme_top_on(dj)
                 # 仅当对手是「更新一代」的涨停序列 (本轮起涨点不早于本阶段起点)
                 # 才算失领; 上一阶段残留的高位连板股不构成失领。
+                # 高度按严格连板数比较; 龙头当日炸板 (严格板数为0) 时按序列
+                # 活跃日数兜底, 避免炸板日被低板杂毛误判失领。
+                lead_h = b if b > 0 else seq_days(lead_sym, dj)
                 if (
                     other_top is not None and other_top != lead_sym
-                    and other_b > b
+                    and other_b > lead_h
                     and run_start_idx(other_top, j) >= stage_start_idx
                 ):
                     lost_lead = True
@@ -865,6 +1001,7 @@ def _run_machine(
                 "leader": lead_sym,
                 "start": stage_start,
                 "end": break_date,
+                "break_date": break_date if (broke or lost_lead) else None,
                 "peak_boards": peak_boards,
                 "peak_date": peak_date,
                 "status": "进行中",
@@ -925,34 +1062,48 @@ def _run_machine(
                     if participates(s, dd):
                         stage_members.add(s)
 
-            pending: dict[str, tuple[str, int]] = {}  # 候选 sym -> (观察日, 观察时板数)
+            # pending: sym -> (观察日, 观察时板数, 来源 break|osc, 一字标记)
+            pending: dict[str, tuple[str, int, str, bool]] = {}
             confirmed = False
             new_leader: str | None = None
             new_start_idx = end_idx
             faded = False
             stage_end_k = end_idx
             l_down_run = 0
+            l_neg_run = 0  # 旧龙头连续负反馈 (跌幅 <= fade_neg_pct) 天数
             seen_days = 0
             osc_days = 0  # 连续无新首板的震荡天数
+            prev_peak_boards = peak_boards  # 本阶段峰值, osc 候选越峰值才算强信号
 
-            # 断板日: 1/2 板标的进入下一阶段龙头候选池
+            # 断板日: 1/2 板标的进入下一阶段龙头候选池 (低位首板/二板);
+            # 失领日额外纳入已达接力板数的高标 (卡位接力, 如一字新龙头)
             d0 = cal_days[end_idx]
             day_boards0 = part_boards.get(d0) or {}
             for s in day_boards0:
                 stage_members.add(s)
             for s, b in day_boards0.items():
-                if s != lead_sym and b in (1, 2):
-                    pending[s] = (d0, b)
+                if s == lead_sym or s in trend_syms:
+                    continue
+                if b in (1, 2) or (lost_lead and b >= relay_min_boards):
+                    pending[s] = (d0, b, "break", _is_yizi_cell(series[s].get(d0)))
             lcell_break = series[lead_sym].get(d0) or {}
             if lcell_break.get("down"):
                 l_down_run = 1
+            bpct = lcell_break.get("pct")
+            if bpct is not None and bpct <= fade_neg_pct:
+                l_neg_run = 1
 
-            # 断板日当天: 并行高标若已越过阈值可直接确认
+            # 断板日当天: 低位候选若已达阈值可直接确认
             if l_down_run < down_streak:
-                res0 = _find_confirm(d0, day_boards0, pending, lead_sym, end_idx == win_hi)
+                res0 = _find_confirm(
+                    d0, day_boards0, pending, lead_sym, prev_peak_boards,
+                    end_idx == win_hi,
+                )
                 if res0 is not None:
                     new_leader, cb0 = res0
-                    new_start_idx = max(run_start_idx(new_leader, end_idx), end_idx)
+                    new_start_idx = max(
+                        run_start_idx(new_leader, end_idx), stage_start_idx + 1
+                    )
                     confirmed = True
                     emit(d0, "候选确认", new_leader, f"{cb0}板", "确认",
                          chain_no, next_stage_no, detail="晋级接力, 进入下一阶段",
@@ -972,37 +1123,48 @@ def _run_machine(
                         stage_members.add(s)
                     lcell = series[lead_sym].get(dk) or {}
                     l_down_run = l_down_run + 1 if lcell.get("down") else 0
+                    lpct = lcell.get("pct")
+                    l_neg_run = (
+                        l_neg_run + 1
+                        if lpct is not None and lpct <= fade_neg_pct
+                        else 0
+                    )
                     # 新首板诞生 → 震荡计时重置; 无新首板则震荡天数累加
                     has_first_board = any(
-                        b == 1 for s, b in day_boards.items() if s != lead_sym
+                        b == 1 for s, b in day_boards.items()
+                        if s != lead_sym and s not in trend_syms
                     )
                     osc_days = 0 if has_first_board else osc_days + 1
                     seen_days += 1
 
-                    # 候选维护: 断板即失效; 新出生首板加入观察池
+                    # 候选维护: 断板即失效; 新出生首板加入观察池 (osc 来源)
                     for s in list(pending):
                         if day_boards.get(s, 0) == 0:
                             del pending[s]
                     new_cands = [
                         (s, b) for s, b in day_boards.items()
-                        if s != lead_sym and s not in pending and b == 1
+                        if s != lead_sym and s not in trend_syms
+                        and s not in pending and b == 1
                     ]
                     new_cands.sort(key=lambda kv: (
                         (series[kv[0]].get(dk) or {}).get("seal") or 0,
                         (series[kv[0]].get(dk) or {}).get("amount") or 0,
                     ), reverse=True)
                     for s, b in new_cands:
-                        pending[s] = (dk, b)
+                        pending[s] = (dk, b, "osc", _is_yizi_cell(series[s].get(dk)))
 
-                    # 1) 接力确认优先: 有标的连板越过阈值, 进入下一阶段
+                    # 1) 接力确认优先: 低位候选连板达阈值 (osc 需强信号), 进入下一阶段
                     res_c = None
                     if l_down_run < down_streak:
                         res_c = _find_confirm(
-                            dk, day_boards, pending, lead_sym, k == win_hi
+                            dk, day_boards, pending, lead_sym,
+                            prev_peak_boards, k == win_hi,
                         )
                     if res_c is not None:
                         new_leader, cb = res_c
-                        new_start_idx = max(run_start_idx(new_leader, k), end_idx)
+                        new_start_idx = max(
+                            run_start_idx(new_leader, k), stage_start_idx + 1
+                        )
                         confirmed = True
                         emit(dk, "候选确认", new_leader, f"{cb}板", "确认",
                              chain_no, next_stage_no, detail="晋级接力, 进入下一阶段",
@@ -1020,6 +1182,27 @@ def _run_machine(
                         emit(dk, "震荡超时无接力", lead_sym,
                              f"{osc_days}日无新首板", "退潮", chain_no, stage_no,
                              detail=f"连续震荡超 {oscillation_days} 日且无新首板/接力")
+                        faded = True
+                        stage_end_k = k
+                        break
+
+                    # 2b) 退潮补充: 旧龙头连续负反馈 (跌幅<=fade_neg_pct)
+                    # 且无连板接力、当日也无新首板 → 周期结束;
+                    # 有新首板说明情绪未死, 顺延观察 (如冰点次日一字新龙头)。
+                    if (
+                        l_neg_run >= fade_neg_days
+                        and not has_first_board
+                        and not any(
+                            b >= 2 for s, b in day_boards.items()
+                            if s != lead_sym and s not in trend_syms
+                        )
+                    ):
+                        emit(dk, "旧龙头负反馈退潮", lead_sym,
+                             f"连跌{l_neg_run}日", "退潮", chain_no, stage_no,
+                             detail=(
+                                 f"龙头连续 {l_neg_run} 日跌幅 "
+                                 f"<= {fade_neg_pct:.0%} 且无连板接力"
+                             ))
                         faded = True
                         stage_end_k = k
                         break
@@ -1047,8 +1230,8 @@ def _run_machine(
                              reason=(series[s].get(dk) or {}).get("reason") or "")
 
             if confirmed and new_leader is not None:
-                # 新阶段回填: 起点 = max(新龙头本轮首板日, 旧龙头断板日);
-                # 起点之后观测期内的事件统一归入新阶段, 个股列只显示新龙头。
+                # 新阶段回填: 起点 = 新龙头本轮首板日 (允许早于旧龙头断板日,
+                # 即卡位接力); 起点之后观测期内的事件统一归入新阶段。
                 new_start = cal_days[new_start_idx]
                 for e in events[obs_event_start:]:
                     if e["stage"] == stage_no and e["date"] >= new_start:
@@ -1068,8 +1251,8 @@ def _run_machine(
                 prev_lead_sym = lead_sym
                 lead_sym = new_leader
                 cursor = new_start_idx
-                # 新阶段起点下限 = 旧龙头断板日
-                stage_floor_idx = end_idx
+                # 新阶段起点下限 = 本阶段起点 (保证阶段起点单调递增)
+                stage_floor_idx = new_start_idx
                 continue
 
             if faded:
@@ -1088,6 +1271,40 @@ def _run_machine(
             chain["status"] = "进行中"
             cursor = win_hi + 1
             break
+
+    # 趋势龙归属到参与了其涨停的链
+    for ch in chains:
+        ch_trend = []
+        for sym in sorted(trend_syms):
+            for st in ch.get("stages") or []:
+                si = day_idx.get(st["start"])
+                ei = day_idx.get(st["end"], len(cal_days) - 1)
+                if si is None:
+                    continue
+                for k in range(si, ei + 1):
+                    if participates(sym, cal_days[k]):
+                        ch_trend.append(sym)
+                        break
+                if sym in ch_trend:
+                    break
+        if ch_trend:
+            ch["trend_leaders"] = ch_trend
+
+    # ---- 每日情绪标签: 覆盖所有阶段区间内的交易日 ----
+    daily = _daily_sentiment(
+        chains=chains,
+        cal_days=cal_days,
+        day_idx=day_idx,
+        universe=universe,
+        series=series,
+        participates=participates,
+        boards_on=boards_on,
+        names=names_map,
+        ice_point_downs=ice_point_downs,
+        climax_ratio=climax_ratio,
+        climax_min_ups=climax_min_ups,
+        yizi_min=yizi_min,
+    )
 
     # ---- 收尾 ----
     current = {"chain": None, "stage": None, "status": "无", "leader": None}
@@ -1108,19 +1325,176 @@ def _run_machine(
     member_series = _fill_roles(
         chains, cal_days, day_idx, window_set, universe, series,
         participates, names, stocks_map,
+        trend_syms=trend_syms,
+        aux_count=aux_count,
+        aux_min_ret=aux_min_ret,
+        follow_days=follow_days,
+        patch_min_boards=relay_min_boards,
     )
 
     # 事件按日期排序 (稳定排序: 同日保持产生顺序), 同日多事件合并为一条记录
     events.sort(key=lambda e: e["date"])
     events = _merge_events_by_date(events)
 
+    # 每日情绪回填到事件行; 无事件的覆盖日补一条「情绪」行
+    daily_by_key = {(r["chain"], r["stage"], r["date"]): r for r in daily}
+    daily_by_date = {r["date"]: r for r in daily}
+    stage_lookup = {
+        (ch["chain"], st["stage"]): st
+        for ch in chains for st in ch.get("stages") or []
+    }
+    for e in events:
+        r = daily_by_key.get((e["chain"], e["stage"], e["date"])) or daily_by_date.get(e["date"])
+        if r:
+            e["sentiment"] = r["sentiment"]
+            e["limit_ups"] = r["limit_ups"]
+            e["limit_downs"] = r["limit_downs"]
+    have_dates = {e["date"] for e in events}
+    for r in daily:
+        if r["date"] in have_dates:
+            continue
+        st = stage_lookup.get((r["chain"], r["stage"])) or {}
+        lead = st.get("leader")
+        lb = boards_on(lead, r["date"]) if lead else 0
+        events.append({
+            "date": r["date"],
+            "event": "情绪",
+            "symbol": lead,
+            "name": names.get(lead, lead.split(".")[0]) if lead else "",
+            "boards": f"{lb}板" if lb else "",
+            "reason": "",
+            "chain": r["chain"],
+            "stage": r["stage"],
+            "verdict": r["sentiment"],
+            "detail": f"涨停{r['limit_ups']} 跌停{r['limit_downs']}",
+            "sentiment": r["sentiment"],
+            "limit_ups": r["limit_ups"],
+            "limit_downs": r["limit_downs"],
+        })
+    events.sort(key=lambda e: e["date"])
+
     return {
         "chains": chains,
         "events": events,
+        "daily": daily,
         "current": current,
         "overview": overview,
         "series": member_series,
     }
+
+
+def _daily_sentiment(
+    *,
+    chains: list[dict[str, Any]],
+    cal_days: list[str],
+    day_idx: dict[str, int],
+    universe: list[str],
+    series: dict[str, dict[str, dict[str, Any]]],
+    participates,
+    boards_on,
+    names: dict[str, str],
+    ice_point_downs: int,
+    climax_ratio: float,
+    climax_min_ups: int,
+    yizi_min: int,
+) -> list[dict[str, Any]]:
+    """每个阶段区间内每个交易日的情绪标签 + 涨停/跌停数。
+
+    标签优先级: 启动 → 冰点 → 分歧 → 极致 → 高潮 → 修复 → 发酵 → 分化。
+    高潮先于修复: 冰点/分歧次日若涨停数已达阶段高位, 应判高潮而非修复。
+    """
+    out: list[dict[str, Any]] = []
+    for ch in chains:
+        stages = ch.get("stages") or []
+        chain_leaders = [s.get("leader") for s in stages if s.get("leader")]
+        for st in stages:
+            si = day_idx.get(st["start"])
+            ei = day_idx.get(st["end"])
+            if si is None or ei is None:
+                continue
+            lead = st.get("leader")
+            prev_label = ""
+            prev_ups = 0
+            stage_max_prev = 0
+            run_peak = 0
+            for k in range(si, ei + 1):
+                d = cal_days[k]
+                ups = downs = yizi = 0
+                for s in universe:
+                    cell = series[s].get(d) or {}
+                    if cell.get("up") and participates(s, d):
+                        ups += 1
+                        if (
+                            "一字" in str(cell.get("ltype") or "")
+                            or str(cell.get("limit_time") or "") in ("09:25", "09:26", "09:27")
+                        ):
+                            yizi += 1
+                    elif cell.get("down"):
+                        downs += 1
+                lcell = (series.get(lead) or {}).get(d) or {} if lead else {}
+                lead_up = bool(
+                    lead
+                    and participates(lead, d)
+                    and (series[lead].get(d) or {}).get("up")
+                )
+                lb = boards_on(lead, d) if lead_up else 0
+                if lb > run_peak:
+                    run_peak = lb
+                broke_today = False
+                if lead and k > si:
+                    pd_ = cal_days[k - 1]
+                    pup = participates(lead, pd_) and bool(
+                        (series[lead].get(pd_) or {}).get("up")
+                    )
+                    broke_today = bool(pup and not lead_up)
+                lead_down = bool(lcell.get("down"))
+                prev_lead_down = any(
+                    ls != lead
+                    and bool((series.get(ls, {}).get(d) or {}).get("down"))
+                    for ls in chain_leaders
+                )
+                if d == st["start"]:
+                    label = "启动"
+                elif (
+                    downs >= ice_point_downs
+                    and downs >= ups * 2
+                    and (ups >= 1 or downs >= ice_point_downs * 2)
+                ):
+                    label = "冰点"
+                elif (
+                    lead_down
+                    or (broke_today and run_peak >= 2)
+                    or (prev_lead_down and ups <= 2)
+                ):
+                    label = "分歧"
+                elif lb >= max(1, (st.get("peak_boards") or 1) - 1) and yizi >= yizi_min:
+                    label = "极致"
+                elif (
+                    ups >= max(climax_min_ups, stage_max_prev * climax_ratio)
+                    and ups > prev_ups
+                ):
+                    label = "高潮"
+                elif prev_label in ("冰点", "分歧") and ups > prev_ups:
+                    label = "修复"
+                elif prev_label in ("启动", "分化", "发酵", "修复") and ups > prev_ups:
+                    label = "发酵"
+                else:
+                    label = "分化"
+                out.append({
+                    "date": d,
+                    "chain": ch["chain"],
+                    "stage": st["stage"],
+                    "sentiment": label,
+                    "limit_ups": ups,
+                    "limit_downs": downs,
+                    "leader": lead,
+                    "leader_name": names.get(lead, "") if lead else "",
+                    "leader_boards": lb,
+                })
+                stage_max_prev = max(stage_max_prev, ups)
+                prev_label = label
+                prev_ups = ups
+    return out
 
 
 # ================================================================
@@ -1237,13 +1611,39 @@ def _fill_roles(
     participates,
     names: dict[str, str],
     stocks_map: dict[str, dict[str, Any]],
+    trend_syms: set[str] | None = None,
+    aux_count: int = 2,
+    aux_min_ret: float = 0.25,
+    follow_days: int = 5,
+    patch_min_boards: int = 3,
 ) -> dict[str, dict[str, Any]]:
-    """为每个 stage 填 members (龙头/跟风/后排 + 涨停次数 + 阶段区间涨幅),
-    返回 member 逐日序列供前端按行日期计算截止区间涨幅。"""
+    """为每个 stage 填 members (梯队角色 + 涨停次数 + 阶段区间涨幅),
+    返回 member 逐日序列供前端按行日期计算截止区间涨幅。
+
+    角色口径 (相对本阶段):
+    - leader: 阶段龙头 (连板龙);
+    - trend: 趋势龙 (大市值高标, 跨阶段, 不参与接力);
+    - aux 辅龙: 与主龙几乎同步启动、阶段区间涨幅居前的标的
+      (主龙上涨期间涨幅也非常大);
+    - rear 后排: 与主龙同日启动, 封板时间 10:00~13:00;
+    - follow 跟风: 阶段内涨停 >=3 次的非同日启动标的 (主升期内晚几天
+      启动或同日 13:00 后封板);
+    - patch 补涨 / patch_leader 补涨龙: 首次涨停在龙头断板日或之后,
+      连板 >= patch_min_boards 为补涨龙;
+    - misc 杂毛: 其余偶尔涨停 (<=2 次) 的标的。
+    """
+    trend_syms = trend_syms or set()
     win_days = [d for d in cal_days if date.fromisoformat(d) in window_set]
     member_symbols: set[str] = set()
     # sym -> [lo, hi] cal 下标区间 (含阶段起点前一日, 供前端算区间涨幅基准)
     member_range: dict[str, list[int]] = {}
+
+    def _limit_mins(t: Any) -> int | None:
+        try:
+            return int(str(t)[:2]) * 60 + int(str(t)[3:5])
+        except (ValueError, IndexError, TypeError):
+            return None
+
     for ch in chains:
         for st in ch.get("stages") or []:
             si = day_idx.get(st["start"])
@@ -1251,8 +1651,11 @@ def _fill_roles(
             if si is None:
                 st["members"] = []
                 continue
+            lead = st.get("leader")
+            break_d = st.get("break_date")
+            break_i = day_idx.get(break_d) if break_d else None
             # 阶段区间内题材涨停过的标的
-            members: list[dict[str, Any]] = []
+            stats: dict[str, dict[str, Any]] = {}
             for sym in universe:
                 limit_days = [
                     d for d in win_days
@@ -1289,23 +1692,80 @@ def _fill_roles(
                         break
                 end_close = (series[sym].get(cal_days[ei]) or {}).get("close")
                 ret = (end_close / base_close - 1) if (base_close and end_close) else None
-                if sym == st.get("leader"):
+                stats[sym] = {
+                    "limit_days": limit_days,
+                    "limit_count": len(limit_days),
+                    "max_boards": max_b,
+                    "ret": ret,
+                    "first_idx": day_idx[limit_days[0]],
+                }
+            if not stats:
+                st["members"] = []
+                continue
+
+            # 辅龙: 与主龙同日启动、首日 10:00 前封板且阶段区间涨幅居前
+            # (主龙上涨期间涨幅也非常大); 10:00 后封板的同日启动者归后排
+            first_seal_min = {
+                s: _limit_mins(
+                    (series[s].get(cal_days[m["first_idx"]]) or {}).get("limit_time")
+                )
+                for s, m in stats.items()
+            }
+            aux_pool = [
+                s for s, m in stats.items()
+                if s != lead
+                and s not in trend_syms
+                and m["first_idx"] == si
+                and (m["ret"] or 0) >= aux_min_ret
+                and m["limit_count"] >= 2
+                and (first_seal_min.get(s) or 9999) < 10 * 60
+            ]
+            aux_pool.sort(
+                key=lambda s: (-(stats[s]["ret"] or 0), -stats[s]["max_boards"], s)
+            )
+            aux_set = set(aux_pool[: max(0, aux_count)])
+
+            members: list[dict[str, Any]] = []
+            for sym, m in stats.items():
+                first_d = cal_days[m["first_idx"]]
+                if sym == lead:
                     role = "leader"
-                elif max_b >= 2 or len(limit_days) >= 2:
-                    role = "follower"
+                elif sym in trend_syms:
+                    role = "trend"
+                elif break_i is not None and m["first_idx"] >= break_i:
+                    role = (
+                        "patch_leader"
+                        if m["max_boards"] >= patch_min_boards
+                        else "patch"
+                    )
+                elif m["first_idx"] == si:
+                    # 与主龙同日启动: 辅龙优先, 其余按封板时间分 后排/跟风
+                    if sym in aux_set:
+                        role = "aux"
+                    else:
+                        mins = _limit_mins(
+                            (series[sym].get(first_d) or {}).get("limit_time")
+                        )
+                        role = "follow" if (mins is not None and mins >= 13 * 60) else "rear"
+                elif m["limit_count"] <= 2:
+                    # 阶段内偶尔涨停 1~2 次的标的为杂毛
+                    role = "misc"
                 else:
-                    role = "rear"
+                    role = "follow"
                 stock = stocks_map.get(sym) or {}
                 members.append({
                     "symbol": sym,
                     "name": names.get(sym) or stock.get("name") or sym,
                     "code": sym.split(".")[0],
                     "role": role,
-                    "limit_count": len(limit_days),
-                    "max_boards": max_b,
-                    "ret": round(ret, 4) if ret is not None else None,
+                    "limit_count": m["limit_count"],
+                    "max_boards": m["max_boards"],
+                    "ret": round(m["ret"], 4) if m["ret"] is not None else None,
                 })
-            role_rank = {"leader": 0, "follower": 1, "rear": 2}
+            role_rank = {
+                "leader": 0, "trend": 1, "aux": 2, "rear": 3,
+                "follow": 4, "patch_leader": 5, "patch": 6, "misc": 7,
+            }
             members.sort(key=lambda m: (role_rank[m["role"]], -m["limit_count"], m["symbol"]))
             st["members"] = members
 
