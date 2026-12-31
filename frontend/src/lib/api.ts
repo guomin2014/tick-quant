@@ -1828,6 +1828,10 @@ export interface ConceptLeaderLimitCell {
   type: string
   /** 涨停当天真实同花顺涨停概念 (不经过名称映射) */
   concepts: string[]
+  /** 涨停日映射后的概念分组名列表 (概念映射+标的映射); 旧缓存可能缺省 */
+  groups?: string[]
+  /** 涨停日当日涨跌幅 (小数), 供分组不匹配时回退显示 */
+  pct?: number | null
 }
 
 /** 非涨停日为当日涨跌幅(小数); 涨停日为类型对象; 无数据为 null */

@@ -286,11 +286,20 @@ def test_leader_cells_real_concepts_and_returns(tmp_path):
     assert stock["ret_10d"] is None and stock["ret_20d"] is None
     cells = stock["cells"]
     assert len(cells) == 5
-    # D1/D2 涨停类型来自 reason, 概念是未映射的真实概念
-    assert cells[0] == {"type": "一字|缩量", "concepts": ["真实概念X"]}
-    assert cells[1] == {"type": "T字|放量", "concepts": ["真实概念Y"]}
-    # D3 缺 ext 数据: 仍判涨停, 类型兜底「涨停」, 无概念
-    assert cells[2] == {"type": "涨停", "concepts": []}
+    # D1/D2 涨停类型来自 reason, 概念是未映射的真实概念;
+    # groups 为映射后的分组名 (真实概念X→映射后Z), pct 为当日涨幅
+    assert cells[0] == {
+        "type": "一字|缩量", "concepts": ["真实概念X"],
+        "groups": ["映射后Z"], "pct": pytest.approx(0.1),
+    }
+    assert cells[1] == {
+        "type": "T字|放量", "concepts": ["真实概念Y"],
+        "groups": ["真实概念Y"], "pct": pytest.approx(12.1 / 11 - 1),
+    }
+    # D3 缺 ext 数据: 仍判涨停, 类型兜底「涨停」, 无概念/分组
+    assert cells[2] == {
+        "type": "涨停", "concepts": [], "groups": [], "pct": pytest.approx(0.1),
+    }
     # D4 非涨停日: 当日涨跌幅 13.0/13.31 - 1
     assert cells[3] == pytest.approx(13.0 / 13.31 - 1, abs=1e-6)
     assert cells[4] == pytest.approx(13.5 / 13.0 - 1, abs=1e-6)
@@ -303,7 +312,7 @@ def test_leader_cells_real_concepts_and_returns(tmp_path):
     assert tabs["G"]["symbols"] == ["000002.SZ"]
     g_stock = res["stocks"]["000002.SZ"]
     assert g_stock["limit_count"] == 2 and g_stock["max_streak"] == 2
-    assert g_stock["cells"][0] == {"type": "涨停", "concepts": []}  # enriched 有连板但无 ext 当日
+    assert g_stock["cells"][0] == {"type": "涨停", "concepts": [], "groups": [], "pct": pytest.approx(0.1)}  # enriched 有连板但无 ext 当日
     # 跌停日: 单元格标「跌停」, 不计入涨停统计
     assert g_stock["cells"][3] == {"type": "跌停", "concepts": []}
 
@@ -316,7 +325,8 @@ def test_missing_ext_degrades_to_leader_only(tmp_path):
     res = svc.build(days[-1], window_days=3, leader_days=3, top_n=5)
     assert [t["key"] for t in res["tabs"]] == ["leader"]
     assert res["tabs"][0]["symbols"] == ["000001.SZ"]
-    assert res["stocks"]["000001.SZ"]["cells"][0] == {"type": "涨停", "concepts": []}
+    # 窗口首日无前一交易日, pct 为 None
+    assert res["stocks"]["000001.SZ"]["cells"][0] == {"type": "涨停", "concepts": [], "groups": [], "pct": None}
 
 
 def test_api_validation_and_response(tmp_path):

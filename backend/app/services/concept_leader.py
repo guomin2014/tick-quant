@@ -384,6 +384,9 @@ class ConceptLeaderService:
                     limit_down_pairs.add((str(sym), day))
 
         raw_concepts: dict[tuple[str, date], list[str]] = {}
+        # 每个涨停日映射后的概念分组名列表 (概念映射 + 标的映射),
+        # 供前端判断「涨停是否因本分组」: 不属于当前分组的涨停日显示涨幅
+        pair_groups: dict[tuple[str, date], list[str]] = {}
         type_by_pair: dict[tuple[str, date], str] = {}
         ext_names: dict[str, str] = {}
         ext_symbols: set[str] = set()
@@ -411,6 +414,9 @@ class ConceptLeaderService:
                     if limit_type:
                         type_by_pair[pair] = limit_type
                 mapped = _apply_mapping(concept, day, rules)
+                groups = pair_groups.setdefault(pair, [])
+                if mapped not in groups:
+                    groups.append(mapped)
                 # 过滤按映射后的分组名生效: 被过滤分组不参与出现天数统计与 tab 排名
                 if mapped in excluded:
                     continue
@@ -436,6 +442,9 @@ class ConceptLeaderService:
                         continue
                     # 标的映射产出的名字视同概念名, 再过一遍概念映射链
                     grp = _apply_mapping(r.to_name, day, rules)
+                    groups = pair_groups.setdefault((sym, day), [])
+                    if grp not in groups:
+                        groups.append(grp)
                     if grp in excluded:
                         continue
                     concept_days.setdefault(grp, set()).add(day)
@@ -481,6 +490,8 @@ class ConceptLeaderService:
         )
 
         candidate_symbols = ext_symbols | leader_symbols
+        for syms in concept_symbols.values():
+            candidate_symbols |= syms
         close_map: dict[tuple[str, date], float] = {}
         if candidate_symbols and not enriched.is_empty():
             narrowed = enriched.filter(pl.col("symbol").is_in(list(candidate_symbols)))
@@ -575,6 +586,8 @@ class ConceptLeaderService:
             cells: list[Any] = []
             for idx, day in enumerate(trading_days):
                 pair = (sym, day)
+                prev_day = trading_days[idx - 1] if idx > 0 else first_prev_day
+                pct_val = _pct(sym, day, prev_day)
                 if pair in limit_pairs:
                     cell_concepts = list(raw_concepts.get(pair, []))
                     for grp in pair_group_extra.get(pair, []):
@@ -584,13 +597,14 @@ class ConceptLeaderService:
                         {
                             "type": type_by_pair.get(pair) or "涨停",
                             "concepts": cell_concepts,
+                            "groups": pair_groups.get(pair, []),
+                            "pct": pct_val,
                         }
                     )
                 elif pair in limit_down_pairs:
                     cells.append({"type": "跌停", "concepts": []})
                 else:
-                    prev_day = trading_days[idx - 1] if idx > 0 else first_prev_day
-                    cells.append(_pct(sym, day, prev_day))
+                    cells.append(pct_val)
             returns: dict[str, float | None] = {}
             for horizon in _RETURN_HORIZONS:
                 prev_day = calendar[as_of_idx - horizon] if as_of_idx - horizon >= 0 else None

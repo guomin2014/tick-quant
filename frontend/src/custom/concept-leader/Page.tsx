@@ -613,11 +613,30 @@ function StockMappingEditor({
 function LimitCell({
   cell,
   leader,
+  group,
 }: {
-  cell: number | { type: string; concepts: string[] } | null
+  cell: number | { type: string; concepts: string[]; groups?: string[]; pct?: number | null } | null
   leader: boolean
+  /** 当前概念分组名; 总龙头 tab 传 undefined (涨停日一律显示类型) */
+  group?: string
 }) {
   if (cell == null) return <span className="text-muted/50">—</span>
+  // 概念分组 tab: 涨停日的映射后概念分组不含当前分组时, 视为非本组涨停, 回退显示涨幅
+  if (
+    typeof cell === 'object' && group && Array.isArray(cell.groups)
+    && !cell.groups.includes(group)
+  ) {
+    const pct = cell.pct
+    if (pct == null) return <span className="text-muted/50">—</span>
+    return (
+      <span
+        title={cell.groups.length ? `涨停概念: ${cell.groups.join('、')}` : cell.type}
+        className={cn('font-mono text-[11px] tabular-nums', priceColorClass(pct))}
+      >
+        {fmtCellPct(pct)}
+      </span>
+    )
+  }
   if (typeof cell === 'number') {
     return (
       <span className={cn('font-mono text-[11px] tabular-nums', priceColorClass(cell))}>
@@ -849,13 +868,26 @@ function ConfigDialog({
   )
 }
 
-/** 最近 recentDays 个交易日内是否有涨停 (跌停不算) */
-function hasRecentLimitUp(stock: ConceptLeaderStock, days: string[], recentDays: number): boolean {
+/** 单元格事件是否归属当前分组: 涨停日 groups 不含分组名时视为非本组 (与单元格涨幅回退同口径)。
+ *  跌停单元格与旧缓存无 groups 字段, 一律视为归属。 */
+function cellInGroup(cell: ConceptLeaderCell, group?: string): boolean {
+  if (cell == null || typeof cell !== 'object' || !group) return true
+  if (!Array.isArray(cell.groups)) return true
+  return cell.groups.includes(group)
+}
+
+/** 最近 recentDays 个交易日内是否有本组涨停 (跌停不算) */
+function hasRecentLimitUp(
+  stock: ConceptLeaderStock,
+  days: string[],
+  recentDays: number,
+  group?: string,
+): boolean {
   if (recentDays <= 0) return true
   const start = Math.max(0, days.length - recentDays)
   for (let i = start; i < days.length; i++) {
     const cell = stock.cells[i]
-    if (cell != null && typeof cell === 'object' && !cell.type.includes('跌停')) return true
+    if (cell != null && typeof cell === 'object' && !cell.type.includes('跌停') && cellInGroup(cell, group)) return true
   }
   return false
 }
@@ -887,6 +919,7 @@ function LeaderTable({
   const [filterDay, setFilterDay] = useState<string | null>(null)
   if (!tab) return null
   const isLeader = tab.kind === 'leader'
+  const groupName = isLeader ? undefined : tab.label
   // 概念分组从概念在统计窗口内首次出现日开始: 日期列、单元格与涨停统计均按分组区间切片
   const rawStartIdx = tab.start_date ? days.indexOf(tab.start_date) : 0
   const tabStartIdx = rawStartIdx > 0 ? rawStartIdx : 0
@@ -901,7 +934,7 @@ function LeaderTable({
       let maxStreak = 0
       let cur = 0
       for (const cell of cells) {
-        if (cell != null && typeof cell === 'object' && !cell.type.includes('跌停')) {
+        if (cell != null && typeof cell === 'object' && !cell.type.includes('跌停') && cellInGroup(cell, groupName)) {
           limitCount += 1
           cur += 1
           if (cur > maxStreak) maxStreak = cur
@@ -918,7 +951,7 @@ function LeaderTable({
     if (!countActive && !recentActive) return true
     // 两个条件为或者关系: 满足任意一个即显示 (未启用/0 的条件不参与判断)
     const keepByCount = countActive && stock.limit_count >= minLimitCount
-    const keepByRecent = recentActive && hasRecentLimitUp(stock, tabDays, recentLimitDays)
+    const keepByRecent = recentActive && hasRecentLimitUp(stock, tabDays, recentLimitDays, groupName)
     return keepByCount || keepByRecent
   })
   const boardRows = configRows.filter(stock => matchesBoardFilters(stock.symbol, stock.name, boardKeys))
@@ -926,7 +959,7 @@ function LeaderTable({
   const rawRows = filterIdx >= 0
     ? boardRows.filter(stock => {
         const cell = stock.cells[filterIdx]
-        return cell != null && typeof cell === 'object'
+        return cell != null && typeof cell === 'object' && cellInGroup(cell, groupName)
       })
     : boardRows
   const rows = sortStocks(rawRows, sortSpecs)
@@ -1152,7 +1185,7 @@ function LeaderTable({
                       key={idx}
                       className="w-[92px] min-w-[92px] border-b border-border/40 px-1 py-1 text-center align-middle group-hover:bg-elevated/40"
                     >
-                      <LimitCell cell={cell} leader={isLeader} />
+                      <LimitCell cell={cell} leader={isLeader} group={isLeader ? undefined : tab.label} />
                     </td>
                   ))}
                 </tr>
