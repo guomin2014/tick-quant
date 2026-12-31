@@ -38,10 +38,12 @@ class AnalyzeRequest(BaseModel):
 def get_dragon_tiger(
     request: Request,
     date: str | None = Query(default=None, description="复盘目标日 YYYY-MM-DD, 缺省取最近已发布交易日"),
+    force: bool = Query(default=False, description="强制现拉并覆盖对应交易日本地缓存 (含当日)"),
 ):
     """龙虎榜三榜 (全部/机构/游资)。fuyao 专有, 未配置时 state=source_unavailable。
 
     非交易日/当日未发布由服务层自动回退到上一交易日 (state=fallback_prev)。
+    force=true 跳过缓存读取, 现拉后直接覆盖本地缓存。
     """
     target = None
     if date:
@@ -50,7 +52,7 @@ def get_dragon_tiger(
         except ValueError:
             raise HTTPException(400, f"date 格式应为 YYYY-MM-DD, 收到: {date}")
     return dragon_tiger.get_dragon_tiger(
-        request.app.state.repo.store.data_dir, target
+        request.app.state.repo.store.data_dir, target, force=force
     )
 
 

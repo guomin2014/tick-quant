@@ -5966,11 +5966,17 @@ export const api = {
   reviewReportsList: () =>
     request<{ reports: AiReviewReport[] }>('/api/market-recap/reports'),
 
-  /** 龙虎榜三榜 (fuyao 专有; 历史日按服务端缓存, 当日未发布自动回退上一期) */
-  dragonTiger: (date?: string) =>
-    request<DragonTigerPayload>(
-      `/api/market-recap/dragon-tiger${date ? `?date=${encodeURIComponent(date)}` : ''}`,
-    ),
+  /** 龙虎榜三榜 (fuyao 专有; 历史日按服务端缓存, 当日未发布自动回退上一期)
+   *  force=true 时跳过缓存现拉并覆盖对应交易日本地缓存 */
+  dragonTiger: (date?: string, force?: boolean) => {
+    const qs = new URLSearchParams()
+    if (date) qs.set('date', date)
+    if (force) qs.set('force', 'true')
+    const q = qs.toString()
+    return request<DragonTigerPayload>(
+      `/api/market-recap/dragon-tiger${q ? `?${q}` : ''}`,
+    )
+  },
 
   /** 盘前风向标 (fuyao 专有; 同花顺竞价筛选名单, 含当日/次日真实收益) */
   auctionBenchmark: (date?: string) =>

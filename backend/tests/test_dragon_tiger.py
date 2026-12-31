@@ -142,6 +142,77 @@ def test_corrupt_cache_refetches(data_dir, monkeypatch):
     assert provider.calls  # 缓存损坏 → 重新拉取
 
 
+# ---- 强制拉取 (指定日期/最新一期) 直接覆盖本地缓存 ----
+
+class _VersionedProvider(_FakeProvider):
+    """可按次递增 count 的 provider, 用于验证缓存被覆盖而非沿用旧值。"""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.version = 1
+
+    def dragon_tiger(self, board_type: str, date: str | None) -> dict:
+        data = super().dragon_tiger(board_type, date)
+        data["count"] = self.version
+        return data
+
+
+def test_force_pull_caches_today_and_overwrites(data_dir, monkeypatch):
+    # 冻结「今天」为 08-28, 验证当日默认不落盘、强制拉取落盘并覆盖
+    monkeypatch.setattr(dt, "cn_today", lambda: date(2026, 8, 28))
+    provider = _use_provider(monkeypatch, _VersionedProvider())
+    cache = data_dir / "dragon_tiger" / "date=2026-08-28.json"
+
+    out = dt.get_dragon_tiger(data_dir, date(2026, 8, 28))
+    assert out["state"] == "ok" and out["all"]["count"] == 1
+    assert not cache.exists()  # 非强制当日不落盘
+
+    out = dt.get_dragon_tiger(data_dir, date(2026, 8, 28), force=True)
+    assert out["state"] == "ok" and out["all"]["count"] == 1
+    assert json.loads(cache.read_text(encoding="utf-8"))["all"]["count"] == 1
+
+    # 再次强制拉取: 跳过缓存读取, 直接覆盖为新值
+    provider.version = 2
+    out = dt.get_dragon_tiger(data_dir, date(2026, 8, 28), force=True)
+    assert out["all"]["count"] == 2
+    assert json.loads(cache.read_text(encoding="utf-8"))["all"]["count"] == 2
+    assert len(provider.calls) == 9  # 首次现拉 + 两次强制拉取, 各拉三榜
+
+
+def test_force_pull_overwrites_existing_history_cache(data_dir, monkeypatch):
+    monkeypatch.setattr(dt, "cn_today", lambda: date(2026, 8, 28))
+    provider = _use_provider(monkeypatch, _VersionedProvider())
+    cache = data_dir / "dragon_tiger" / "date=2026-08-27.json"
+    cache.parent.mkdir(parents=True, exist_ok=True)
+    cache.write_text(json.dumps({"state": "ok", "trade_date": "2026-08-27",
+                                 "all": {"count": 999}}), encoding="utf-8")
+
+    # 非强制命中旧缓存, 不打网络
+    out = dt.get_dragon_tiger(data_dir, date(2026, 8, 27))
+    assert out["all"]["count"] == 999 and provider.calls == []
+
+    # 强制拉取跳过缓存 → 现拉并覆盖
+    out = dt.get_dragon_tiger(data_dir, date(2026, 8, 27), force=True)
+    assert out["all"]["count"] == 1
+    assert json.loads(cache.read_text(encoding="utf-8"))["all"]["count"] == 1
+    assert provider.calls[0] == ("all", "2026-08-27")
+
+
+def test_force_pull_fallback_refetches_prev_instead_of_cached(data_dir, monkeypatch):
+    monkeypatch.setattr(dt, "cn_today", lambda: date(2026, 8, 28))
+    provider = _use_provider(monkeypatch, _VersionedProvider())
+    provider.fail_dates.add("2026-08-28")
+    cache = data_dir / "dragon_tiger" / "date=2026-08-27.json"
+    cache.parent.mkdir(parents=True, exist_ok=True)
+    cache.write_text(json.dumps({"state": "ok", "trade_date": "2026-08-27",
+                                 "all": {"count": 999}}), encoding="utf-8")
+
+    out = dt.get_dragon_tiger(data_dir, date(2026, 8, 28), force=True)
+    assert out["state"] == "fallback_prev" and out["trade_date"] == "2026-08-27"
+    assert out["all"]["count"] == 1
+    assert json.loads(cache.read_text(encoding="utf-8"))["all"]["count"] == 1
+
+
 # ---- AI 复盘摘要 ----
 
 def test_build_recap_context_contains_summary(data_dir, monkeypatch):

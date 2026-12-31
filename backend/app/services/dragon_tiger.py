@@ -200,11 +200,15 @@ def _store_cache(path: Path, payload: dict) -> None:
     tmp.replace(path)
 
 
-def get_dragon_tiger(data_dir: Path, target: date_cls | None = None) -> dict:
+def get_dragon_tiger(
+    data_dir: Path, target: date_cls | None = None, *, force: bool = False
+) -> dict:
     """取龙虎榜 (三榜)。返回给前端的统一容器。
 
     state: ok (正常) | fallback_prev (当日未发布, 已回退上一期并带上一期数据)
           | source_unavailable (未配置 fuyao) | no_data (拉取失败)
+
+    force=True: 跳过缓存读取, 现拉并直接覆盖对应交易日本地缓存 (含当日)。
     """
     # 无目标日 → 最近本地交易日 (走缓存判定; 本地无任何分区才让 fuyao 自取默认)
     if target is None:
@@ -213,8 +217,8 @@ def get_dragon_tiger(data_dir: Path, target: date_cls | None = None) -> dict:
     trade_date = resolve_trade_date(data_dir, target)
     today = cn_today()
 
-    # 历史日缓存优先 (纯本地, 不触发插件注册表加载)
-    if trade_date is not None and trade_date < today:
+    # 历史日缓存优先 (纯本地, 不触发插件注册表加载); 强制刷新跳过缓存
+    if not force and trade_date is not None and trade_date < today:
         cached = _load_cache(_cache_path(data_dir, trade_date))
         if cached is not None:
             return cached
@@ -239,8 +243,9 @@ def get_dragon_tiger(data_dir: Path, target: date_cls | None = None) -> dict:
             "trade_date": raw["all"].get("trade_date"),
             **raw,
         }
-        # 历史日不可变 → 落缓存; 当日不缓存 (盘中 fallback / 盘后补充都以现拉为准)
-        if actual is not None and actual < today:
+        # 历史日不可变 → 落缓存; 当日默认不缓存 (以现拉为准);
+        # 手动强制拉取 → 无论是否当日, 直接覆盖该交易日本地缓存
+        if actual is not None and (force or actual < today):
             with contextlib.suppress(OSError):
                 _store_cache(_cache_path(data_dir, actual), payload)
         return payload
@@ -251,7 +256,7 @@ def get_dragon_tiger(data_dir: Path, target: date_cls | None = None) -> dict:
             if prev is not None:
                 try:
                     cached_prev = _load_cache(_cache_path(data_dir, prev))
-                    if cached_prev is not None:
+                    if cached_prev is not None and not force:
                         base = dict(cached_prev)
                         base.pop("state", None)
                         return {**base, "state": "fallback_prev",
