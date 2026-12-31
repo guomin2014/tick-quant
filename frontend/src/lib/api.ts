@@ -1921,6 +1921,8 @@ export interface ConceptCycleMember {
   name: string
   code: string
   role: ConceptCycleRole
+  /** 手动标记的类型 (优先于算法 role 展示); 连板龙标记会同步切换阶段龙头 */
+  manual_role?: ConceptCycleRole | string | null
   limit_count: number
   max_boards: number
   ret: number | null
@@ -1929,6 +1931,8 @@ export interface ConceptCycleMember {
 export interface ConceptCycleStage {
   chain: number
   stage: number
+  /** 手动阶段划分时的阶段名称 */
+  name?: string
   leader: string
   start: string
   end: string
@@ -1959,6 +1963,15 @@ export interface ConceptCycleDaily {
   leader?: string | null
   leader_name?: string
   leader_boards?: number
+}
+
+/** 手动阶段划分条目: 阶段名称/起止日期/锚定龙头 */
+export interface ConceptCycleStageSetting {
+  name: string
+  start: string
+  end: string
+  /** 锚定龙头: 完整代码 / 代码前缀 / 名称均可, 留空则按当日最高板自动选 */
+  leader: string
 }
 
 export interface ConceptCycleSeries {
@@ -4895,6 +4908,7 @@ export const api = {
     fadeLimitDowns?: number
     divergenceMinBreaks?: number
     divergenceMinDowns?: number
+    manualStages?: ConceptCycleStageSetting[]
   }) => {
     const qs = new URLSearchParams()
     const intParam = (value: unknown, fallback: number) => {
@@ -4917,6 +4931,7 @@ export const api = {
     qs.set('fade_limit_downs', intParam(params.fadeLimitDowns, 3))
     qs.set('divergence_min_breaks', intParam(params.divergenceMinBreaks, 3))
     qs.set('divergence_min_downs', intParam(params.divergenceMinDowns, 3))
+    if (params.manualStages?.length) qs.set('manual_stages', JSON.stringify(params.manualStages))
     return request<ConceptLeaderCycleAnalysis>(`/api/screener/concept-leader/cycle?${qs.toString()}`)
   },
 
@@ -4938,6 +4953,7 @@ export const api = {
     fadeLimitDowns?: number
     divergenceMinBreaks?: number
     divergenceMinDowns?: number
+    manualStages?: ConceptCycleStageSetting[]
   }) => {
     const intParam = (value: unknown, fallback: number) => {
       const n = Number(value)
@@ -4963,9 +4979,45 @@ export const api = {
         fade_limit_downs: intParam(params.fadeLimitDowns, 3),
         divergence_min_breaks: intParam(params.divergenceMinBreaks, 3),
         divergence_min_downs: intParam(params.divergenceMinDowns, 3),
+        manual_stages: params.manualStages?.length ? params.manualStages : null,
       }),
     })
   },
+
+  /** 接力周期刷新: 按记录中手动标记的连板龙重跑状态机, 保留类型标记 */
+  conceptLeaderCycleRefresh: (params: { fingerprint: string }) =>
+    request<ConceptLeaderCycleAnalysis>('/api/screener/concept-leader/cycle/refresh', {
+      method: 'POST',
+      timeoutMs: COMPUTE_REQUEST_TIMEOUT_MS,
+      body: JSON.stringify({ fingerprint: params.fingerprint }),
+    }),
+
+  /** 接力周期手动编辑: 角色标记 / 事件字段, 直接改写后端已存记录 */
+  conceptLeaderCycleEdit: (params: {
+    fingerprint: string
+    memberRole?: {
+      chain: number
+      stage: number
+      symbol: string
+      role: string | null
+    } | null
+    eventEdits?: {
+      date: string
+      chain?: number
+      stage?: number
+      sentiment?: string
+      event?: string
+      verdict?: string
+    }[] | null
+  }) =>
+    request<ConceptLeaderCycleAnalysis>('/api/screener/concept-leader/cycle/edit', {
+      method: 'POST',
+      body: JSON.stringify({
+        fingerprint: params.fingerprint,
+        member_role: params.memberRole ?? null,
+        event_edits: params.eventEdits?.length ? params.eventEdits : null,
+      }),
+    }),
 
   backtestStatus: () => request<{ available: boolean }>('/api/backtest/status'),
 

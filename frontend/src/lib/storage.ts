@@ -1,5 +1,5 @@
 import type { EntryFilters, MarketFilterSource } from './entryFilterTypes'
-import type { BacktestPriceBasis } from './api'
+import type { BacktestPriceBasis, ConceptCycleStageSetting } from './api'
 import type { DailyMarkerStyle } from './chart-types'
 
 /**
@@ -208,6 +208,12 @@ export const storage = {
 
   /** 概念龙头 板块/ST 过滤 (多选; 默认四个板块, 过滤 ST) */
   conceptLeaderBoard:   kv<string[]>('concept-leader-board-filter'),
+
+  /** 接力周期 弹窗展开成员统计是否隐藏杂毛 */
+  conceptLeaderCycleHideMisc: kv<boolean>('concept-leader-cycle-hide-misc'),
+
+  /** 接力周期 手动阶段划分 (tab_key → 阶段设置列表) */
+  conceptLeaderCycleManualStages: kv<Record<string, ConceptCycleStageSetting[]>>('concept-leader-cycle-manual-stages'),
 
   /** 策略创建草稿（新建专用） */
   strategyDraft: kv<{ name: string; description: string; direction: string; style?: string; rules: string; code: string; step: number; strategyId: string; source?: 'ai' | 'custom' } | null>('strategy-draft'),

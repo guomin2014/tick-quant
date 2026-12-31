@@ -62,6 +62,27 @@ _CACHE_DIR = "concept_leader_cycle"
 # 缓存 (与 concept_leader_ai 同模式)
 # ================================================================
 
+def normalize_manual_stages(raw: Any) -> list[dict[str, str]]:
+    """手动阶段划分规范化: [{name,start,end,leader}] 按 (start,end) 排序去重。
+
+    供指纹与状态机共用同一口径; 日期合法性由状态机侧校验。
+    """
+    out: list[dict[str, str]] = []
+    for item in raw or []:
+        if not isinstance(item, dict):
+            continue
+        spec = {
+            "name": str(item.get("name") or "").strip(),
+            "start": str(item.get("start") or "").strip(),
+            "end": str(item.get("end") or "").strip(),
+            "leader": str(item.get("leader") or "").strip(),
+        }
+        if spec["start"] and spec["end"]:
+            out.append(spec)
+    out.sort(key=lambda x: (x["start"], x["end"]))
+    return out
+
+
 def params_fingerprint(
     tab_key: str,
     window_days: int,
@@ -72,10 +93,11 @@ def params_fingerprint(
     excluded_concepts: set[str],
     cycle_params: dict[str, int],
     stock_mappings: list[Any] | None = None,
+    manual_stages: list[Any] | None = None,
 ) -> str:
     payload = {
         # 状态机口径版本: 规则变更时递增, 使旧缓存自动失效
-        "logic_version": 12,
+        "logic_version": 14,
         "tab_key": tab_key,
         "window_days": window_days,
         "recent_days": recent_days,
@@ -102,6 +124,9 @@ def params_fingerprint(
         ],
         "cycle": cycle_params,
     }
+    specs = normalize_manual_stages(manual_stages)
+    if specs:
+        payload["manual_stages"] = specs
     raw = json.dumps(payload, ensure_ascii=False, sort_keys=True)
     return hashlib.sha1(raw.encode("utf-8")).hexdigest()[:24]
 
@@ -128,6 +153,193 @@ def save_cycle(data_dir: Path, fp: str, record: dict[str, Any]) -> None:
     tmp = path.with_suffix(".tmp")
     tmp.write_text(json.dumps(record, ensure_ascii=False), encoding="utf-8")
     tmp.replace(path)
+
+
+# ================================================================
+# 手动编辑: 角色标记 / 事件字段 / 连板龙切换 (直接改写已存记录)
+# ================================================================
+
+MANUAL_ROLES = {
+    "leader", "trend", "aux", "rear", "follow", "patch", "patch_leader", "misc",
+}
+_EDITABLE_EVENT_FIELDS = ("sentiment", "event", "verdict")
+
+
+def _find_stage(chains: list[dict[str, Any]], chain_no: Any, stage_no: Any):
+    for ch in chains or []:
+        if ch.get("chain") != chain_no:
+            continue
+        for st in ch.get("stages") or []:
+            if st.get("stage") == stage_no:
+                return ch, st
+    return None, None
+
+
+def _boards_on_date(record: dict[str, Any], sym: str, d: str) -> int | None:
+    """从记录内 member series 取某股某日连板数; 无数据返回 None。"""
+    s = (record.get("series") or {}).get(sym)
+    if not s:
+        return None
+    dates = s.get("dates") or []
+    boards = s.get("boards") or []
+    try:
+        i = dates.index(d)
+    except ValueError:
+        return None
+    if i >= len(boards):
+        return None
+    b = boards[i]
+    return int(b) if isinstance(b, (int, float)) else None
+
+
+def apply_cycle_edits(
+    record: dict[str, Any],
+    member_role: dict[str, Any] | None = None,
+    event_edits: list[dict[str, Any]] | None = None,
+) -> bool:
+    """对已缓存的周期记录应用手动修改, 返回是否有实际改动。
+
+    member_role: {chain, stage, symbol, role} — role 为 MANUAL_ROLES 之一时写入
+      member.manual_role (None/空 → 清除标记); role=='leader' 时同步切换
+      stage.leader, 并把该阶段事件中原龙头的个股/名称/板数改写为新龙头。
+    event_edits: [{date, sentiment?, event?, verdict?}] — 按日期改事件行字段。
+    """
+    changed = False
+    chains = record.get("chains") or []
+    events = record.get("events") or []
+
+    if member_role:
+        ch, st = _find_stage(
+            chains, member_role.get("chain"), member_role.get("stage"),
+        )
+        sym = member_role.get("symbol")
+        role = member_role.get("role")
+        member = None
+        if st is not None and sym:
+            for m in st.get("members") or []:
+                if m.get("symbol") == sym:
+                    member = m
+                    break
+        if member is not None:
+            if role in MANUAL_ROLES:
+                if member.get("manual_role") != role:
+                    member["manual_role"] = role
+                    changed = True
+                if role == "leader":
+                    changed = _switch_stage_leader(
+                        record, ch, st, member, events,
+                    ) or changed
+            elif role in (None, "") and member.pop("manual_role", None) is not None:
+                changed = True
+
+    for ed in event_edits or []:
+        d = ed.get("date")
+        if not d:
+            continue
+        ev = next((e for e in events if e.get("date") == d), None)
+        if ev is None:
+            continue
+        for f in _EDITABLE_EVENT_FIELDS:
+            if f in ed and ed[f] is not None and ev.get(f) != ed[f]:
+                ev[f] = ed[f]
+                changed = True
+
+    return changed
+
+
+def _switch_stage_leader(
+    record: dict[str, Any],
+    ch: dict[str, Any],
+    st: dict[str, Any],
+    member: dict[str, Any],
+    events: list[dict[str, Any]],
+) -> bool:
+    """把阶段龙头切换为 member.symbol: 更新 stage.leader、当日事件个股列、
+    daily 行与 current/overview 中指向旧龙头的引用。"""
+    sym = member.get("symbol")
+    old = st.get("leader")
+    if not sym or old == sym:
+        return False
+    name = member.get("name") or sym.split(".")[0]
+    st["leader"] = sym
+    chain_no, stage_no = ch.get("chain"), st.get("stage")
+
+    def _rewrite(e: dict[str, Any]) -> None:
+        if (
+            e.get("chain") != chain_no
+            or e.get("stage") != stage_no
+            or e.get("symbol") != old
+        ):
+            return
+        e["symbol"] = sym
+        e["name"] = name
+        b = _boards_on_date(record, sym, str(e.get("date") or ""))
+        e["boards"] = f"{b}板" if b else ""
+
+    for e in events:
+        _rewrite(e)
+        for sub in e.get("sub_events") or []:
+            _rewrite(sub)
+    for r in record.get("daily") or []:
+        if (
+            r.get("chain") == chain_no
+            and r.get("stage") == stage_no
+            and r.get("leader") == old
+        ):
+            r["leader"] = sym
+            r["leader_name"] = name
+
+    cur = record.get("current") or {}
+    if cur.get("leader") == old and cur.get("chain") == chain_no and cur.get("stage") == stage_no:
+        cur["leader"] = sym
+
+    chains = record.get("chains") or []
+    if chains:
+        last_ch, last_st = chains[-1], (chains[-1].get("stages") or [{}])[-1]
+        if ch is last_ch and st is last_st:
+            ov = record.get("overview") or {}
+            if ov.get("leader") == old:
+                ov["leader"] = sym
+                ov["leader_name"] = name
+    return True
+
+
+def collect_leader_overrides(record: dict[str, Any]) -> list[dict[str, Any]]:
+    """收集记录中所有 manual_role=='leader' 的成员, 作为重算时的龙头覆盖。"""
+    out: list[dict[str, Any]] = []
+    for ch in record.get("chains") or []:
+        for st in ch.get("stages") or []:
+            for m in st.get("members") or []:
+                if m.get("manual_role") == "leader" and m.get("symbol"):
+                    out.append({
+                        "chain": ch.get("chain"),
+                        "stage": st.get("stage"),
+                        "symbol": m.get("symbol"),
+                    })
+    return out
+
+
+def reapply_manual_marks(old_record: dict[str, Any], new_record: dict[str, Any]) -> None:
+    """重算后把旧记录的成员类型标记 (manual_role) 按 (链,阶段,标的) 贴回新记录。
+
+    标记目标在新阶段中不存在时自然丢弃; 事件行手动编辑不回贴
+    (日期可能已随阶段调整漂移)。
+    """
+    marks: dict[tuple[Any, Any, Any], str] = {}
+    for ch in old_record.get("chains") or []:
+        for st in ch.get("stages") or []:
+            for m in st.get("members") or []:
+                r = m.get("manual_role")
+                if r in MANUAL_ROLES:
+                    marks[(ch.get("chain"), st.get("stage"), m.get("symbol"))] = r
+    if not marks:
+        return
+    for ch in new_record.get("chains") or []:
+        for st in ch.get("stages") or []:
+            for m in st.get("members") or []:
+                key = (ch.get("chain"), st.get("stage"), m.get("symbol"))
+                if key in marks:
+                    m["manual_role"] = marks[key]
 
 
 # ================================================================
@@ -337,8 +549,16 @@ def build_cycle_analysis(
     yizi_min: int = 3,
     fade_neg_days: int = 2,
     fade_neg_pct: float = -0.05,
+    leader_overrides: list[dict[str, Any]] | None = None,
+    manual_stages: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    """构建题材接力周期分析; 失败返回 {"error": ...}。"""
+    """构建题材接力周期分析; 失败返回 {"error": ...}。
+
+    leader_overrides: [{chain, stage, symbol}] — 手动指定的阶段龙头,
+    命中阶段槽位时覆盖算法选出的龙头 (刷新手动标记用)。
+    manual_stages: [{name,start,end,leader}] — 手动阶段划分, 非空时
+    跳过自动状态机按给定区间构建阶段。
+    """
     svc = ConceptLeaderService(repo)
     data_dir = Path(repo.store.data_dir)
     as_of = svc.latest_date()
@@ -514,6 +734,8 @@ def build_cycle_analysis(
         fade_neg_days=fade_neg_days,
         fade_neg_pct=fade_neg_pct,
         analysis_start=analysis_start,
+        leader_overrides=leader_overrides,
+        manual_stages=manual_stages,
     )
 
     return {
@@ -642,8 +864,14 @@ def _run_machine(
     fade_neg_days: int = 2,
     fade_neg_pct: float = -0.05,
     analysis_start: str = "",
+    leader_overrides: list[dict[str, Any]] | None = None,
+    manual_stages: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """核心状态机。返回 {chains, events, current, overview, series}。
+
+    manual_stages: [{name,start,end,leader}] — 手动阶段划分, 非空时跳过
+    自动状态机, 按给定区间与锚定龙头直接构建单链多阶段; 断板后至阶段
+    末的震荡观察期候选池仍按补涨口径归入 patch_pool。
 
     规则口径:
     - 阶段起点: 龙头本轮涨停序列首日; 新阶段龙头若在上一阶段龙头断板前已起涨,
@@ -919,11 +1147,210 @@ def _run_machine(
 
         return max(tops, key=_qkey)
 
+    # 手动指定龙头: {(chain, stage): symbol}, 命中阶段槽位时覆盖算法选择
+    forced_leaders: dict[tuple[int, int], str] = {}
+    for o in leader_overrides or []:
+        try:
+            forced_leaders[(int(o.get("chain")), int(o.get("stage")))] = str(o.get("symbol") or "")
+        except (TypeError, ValueError):
+            continue
+    forced_leaders = {k: v for k, v in forced_leaders.items() if v}
+
+    # ---- 手动阶段划分 ----
+    manual_specs = normalize_manual_stages(manual_stages)
+
+    def _resolve_manual_leader(raw: str) -> str | None:
+        """锚定龙头解析: 完整代码 → 代码前缀 → 名称, 均限定题材 universe。"""
+        s = (raw or "").strip()
+        if not s:
+            return None
+        if s in universe:
+            return s
+        code = s.split(".")[0]
+        cands = sorted(x for x in universe if x.split(".")[0] == code)
+        named = [x for x in universe if names.get(x) == s]
+        if len(cands) == 1:
+            return cands[0]
+        if len(named) == 1:
+            return named[0]
+        return cands[0] if cands else (named[0] if named else None)
+
+    def _build_manual_chains(specs: list[dict[str, str]]) -> None:
+        """按手动区间构建单链阶段: 成员/情绪/事件走公共收尾逻辑。
+
+        - 阶段 [start,end] 即用户给定区间 (clamp 到分析窗口);
+        - 区间内龙头首个不「视为延续」日记为断板日;
+        - 断板日 boards∈{1,2} 标的 + 其后新首板进入观察池, 未确认接力
+          者记入 patch_pool (补涨口径与自动模式一致);
+        - 末阶段 status=进行中, 其余=已切换。
+        """
+        # 先解析全部龙头与区间, 便于相邻阶段间剔除接力者
+        resolved: list[tuple[dict[str, str], int, int, str] | None] = []
+        for spec in specs:
+            si = day_idx.get(spec["start"])
+            ei = day_idx.get(spec["end"])
+            if si is None or ei is None or ei < si:
+                resolved.append(None)
+                continue
+            si = max(si, win_lo)
+            ei = min(ei, win_hi)
+            if ei < si:
+                resolved.append(None)
+                continue
+            lead = _resolve_manual_leader(spec["leader"])
+            if lead is None:
+                lead = choose_stage_leader(cal_days[si])
+            if lead is None:
+                lead = theme_top_on(cal_days[si])[0]
+            if lead is None:
+                resolved.append(None)
+                continue
+            resolved.append((spec, si, ei, lead))
+
+        stages_local: list[dict[str, Any]] = []
+        valid = [r for r in resolved if r is not None]
+        prev_lead: str | None = None
+        for vi, (spec, si, ei, lead) in enumerate(valid):
+            stage_no = vi + 1
+            s_d, e_d = cal_days[si], cal_days[ei]
+            is_last = vi == len(valid) - 1
+            nxt_lead = valid[vi + 1][3] if not is_last else None
+
+            # 峰值
+            peak_boards = 0
+            peak_date = s_d
+            for k in range(si, ei + 1):
+                b = boards_on(lead, cal_days[k])
+                if b > peak_boards:
+                    peak_boards, peak_date = b, cal_days[k]
+
+            # 龙头断板日: 区间内首个不「视为延续」的交易日
+            break_idx: int | None = None
+            for k in range(si, ei + 1):
+                if not _holds(lead, cal_days[k]):
+                    break_idx = k
+                    break
+            broke = break_idx is not None
+            break_date = cal_days[break_idx] if break_idx is not None else None
+
+            # 断板后至阶段末的震荡观察: 候选池即补涨候选
+            patch_pool: set[str] = set()
+            pending: dict[str, tuple[str, int, str, bool]] = {}
+            seen_days = 0
+            osc_days = 0
+            if break_idx is not None:
+                d0 = cal_days[break_idx]
+                for s, b in (part_boards.get(d0) or {}).items():
+                    if s == lead or s in trend_syms:
+                        continue
+                    if b in (1, 2):
+                        pending[s] = (d0, b, "break", _is_yizi_cell(series[s].get(d0)))
+                        patch_pool.add(s)
+                for k in range(break_idx + 1, ei + 1):
+                    dk = cal_days[k]
+                    day_boards = part_boards.get(dk) or {}
+                    for s in list(pending):
+                        if day_boards.get(s, 0) == 0:
+                            del pending[s]
+                    new_cands = [
+                        (s, b) for s, b in day_boards.items()
+                        if s != lead and s not in trend_syms
+                        and s not in pending and b == 1
+                    ]
+                    new_cands.sort(key=lambda kv: (
+                        (series[kv[0]].get(dk) or {}).get("seal") or 0,
+                        (series[kv[0]].get(dk) or {}).get("amount") or 0,
+                    ), reverse=True)
+                    for s, b in new_cands:
+                        pending[s] = (dk, b, "osc", _is_yizi_cell(series[s].get(dk)))
+                        patch_pool.add(s)
+                    has_first_board = any(
+                        b == 1 for s, b in day_boards.items()
+                        if s != lead and s not in trend_syms
+                    )
+                    osc_days = 0 if has_first_board else osc_days + 1
+                    seen_days += 1
+                    ups = downs = 0
+                    for s in universe:
+                        c = series[s].get(dk) or {}
+                        if c.get("up") and participates(s, dk):
+                            ups += 1
+                        elif c.get("down"):
+                            downs += 1
+                    emit(dk, f"震荡第{seen_days}日", lead, "高位震荡", "震荡",
+                         1, stage_no,
+                         detail=(
+                             f"涨停{ups} 跌停{downs}"
+                             + (f" 震荡{osc_days}日" if osc_days else " 新首板")
+                         ))
+                    for s, _b in new_cands[:3]:
+                        emit(dk, "候选首板", s, "首板", "启动观察",
+                             1, stage_no,
+                             detail="震荡期新首板候选",
+                             reason=(series[s].get(dk) or {}).get("reason") or "")
+            if nxt_lead:
+                patch_pool.discard(nxt_lead)
+
+            stage = {
+                "chain": 1,
+                "stage": stage_no,
+                "name": spec.get("name") or "",
+                "leader": lead,
+                "start": s_d,
+                "end": e_d,
+                "break_date": break_date,
+                "peak_boards": peak_boards,
+                "peak_date": peak_date,
+                "status": "进行中" if is_last else "已切换",
+                "end_kind": "broken" if broke else "window_end",
+                "oscillation_days": seen_days,
+                "patch_pool": sorted(patch_pool),
+            }
+            stages_local.append(stage)
+
+            # ---- 事件: 启动 / 见顶 / 断板 ----
+            lcell0 = series[lead].get(s_d) or {}
+            if prev_lead is None:
+                start_event = "阶段龙头启动"
+            else:
+                prev_cell = (series.get(prev_lead) or {}).get(s_d) or {}
+                nt = _limit_mins(lcell0.get("limit_time"))
+                ot = _limit_mins(prev_cell.get("limit_time"))
+                old_up = bool(prev_cell.get("up"))
+                old_pct = prev_cell.get("pct")
+                panic_down = (
+                    bool(prev_cell.get("down"))
+                    or bool(prev_cell.get("zhaban"))
+                    or (old_pct is not None and old_pct <= -0.05)
+                )
+                is_kawa = (old_up and nt is not None and ot is not None and nt < ot) or (
+                    not old_up and panic_down
+                )
+                start_event = "卡位龙启动" if is_kawa else "补位龙启动"
+            emit(s_d, start_event, lead,
+                 f"{boards_on(lead, s_d)}板", "启动",
+                 1, stage_no, detail="阶段起点(手动)",
+                 reason=lcell0.get("reason") or "")
+            if peak_boards > leader_min_boards:
+                emit(peak_date, "龙头见顶", lead, f"{peak_boards}板", "高潮",
+                     1, stage_no, detail="阶段内最高板",
+                     reason=(series[lead].get(peak_date) or {}).get("reason") or "")
+            if broke:
+                emit(break_date, "龙头断板", lead, "断板", "进入窗口",
+                     1, stage_no, detail="收盘未涨停")
+            prev_lead = lead
+
+        if stages_local:
+            chains.append({"chain": 1, "status": "进行中", "stages": stages_local})
+
+    if manual_specs:
+        _build_manual_chains(manual_specs)
+
     cursor = win_lo
     chain_no = 0
     stage_counter = 0
     chain_floor_idx = win_lo  # 新链阶段起点下限 (旧链退潮日之后), 防止阶段区间重叠
-    while cursor <= win_hi:
+    while cursor <= win_hi and not manual_specs:
         d = cal_days[cursor]
         if d not in part_boards:
             cursor += 1
@@ -950,6 +1377,18 @@ def _run_machine(
             stage_counter += 1
             stage_no = stage_counter
             next_stage_no = stage_no + 1
+
+            # 手动指定龙头覆盖: 取该股从 cursor 起首个涨停保持日为阶段起点候选;
+            # 窗口内无涨停保持日则放弃覆盖, 沿用算法龙头
+            fsym = forced_leaders.get((chain_no, stage_no))
+            if fsym and fsym != lead_sym:
+                fi = cursor
+                while fi <= win_hi and not _holds(fsym, cal_days[fi]):
+                    fi += 1
+                if fi <= win_hi:
+                    lead_sym = fsym
+                    cursor = fi
+
             # 阶段起点 = max(龙头本轮涨停序列首日, 阶段下限);
             # 接力股可在旧龙头断板前已起涨 (卡位/一字板), 起点允许早于断板日
             rs = max(run_start_idx(lead_sym, cursor), stage_floor_idx)
@@ -1063,7 +1502,9 @@ def _run_machine(
                         stage_members.add(s)
 
             # pending: sym -> (观察日, 观察时板数, 来源 break|osc, 一字标记)
+            # patch_pool: 观察期内进入过候选池但未确认接力的标的, 即补涨候选
             pending: dict[str, tuple[str, int, str, bool]] = {}
+            patch_pool: set[str] = set()
             confirmed = False
             new_leader: str | None = None
             new_start_idx = end_idx
@@ -1086,6 +1527,7 @@ def _run_machine(
                     continue
                 if b in (1, 2) or (lost_lead and b >= relay_min_boards):
                     pending[s] = (d0, b, "break", _is_yizi_cell(series[s].get(d0)))
+                    patch_pool.add(s)
             lcell_break = series[lead_sym].get(d0) or {}
             if lcell_break.get("down"):
                 l_down_run = 1
@@ -1101,6 +1543,7 @@ def _run_machine(
                 )
                 if res0 is not None:
                     new_leader, cb0 = res0
+                    patch_pool.discard(new_leader)
                     new_start_idx = max(
                         run_start_idx(new_leader, end_idx), stage_start_idx + 1
                     )
@@ -1152,6 +1595,7 @@ def _run_machine(
                     ), reverse=True)
                     for s, b in new_cands:
                         pending[s] = (dk, b, "osc", _is_yizi_cell(series[s].get(dk)))
+                        patch_pool.add(s)
 
                     # 1) 接力确认优先: 低位候选连板达阈值 (osc 需强信号), 进入下一阶段
                     res_c = None
@@ -1162,6 +1606,7 @@ def _run_machine(
                         )
                     if res_c is not None:
                         new_leader, cb = res_c
+                        patch_pool.discard(new_leader)
                         new_start_idx = max(
                             run_start_idx(new_leader, k), stage_start_idx + 1
                         )
@@ -1228,6 +1673,8 @@ def _run_machine(
                              chain_no, stage_no,
                              detail="震荡期新首板候选",
                              reason=(series[s].get(dk) or {}).get("reason") or "")
+
+            stage["patch_pool"] = sorted(patch_pool)
 
             if confirmed and new_leader is not None:
                 # 新阶段回填: 起点 = 新龙头本轮首板日 (允许早于旧龙头断板日,
@@ -1616,6 +2063,7 @@ def _fill_roles(
     aux_min_ret: float = 0.25,
     follow_days: int = 5,
     patch_min_boards: int = 3,
+    patch_aux_boards: int = 2,
 ) -> dict[str, dict[str, Any]]:
     """为每个 stage 填 members (梯队角色 + 涨停次数 + 阶段区间涨幅),
     返回 member 逐日序列供前端按行日期计算截止区间涨幅。
@@ -1628,8 +2076,9 @@ def _fill_roles(
     - rear 后排: 与主龙同日启动, 封板时间 10:00~13:00;
     - follow 跟风: 阶段内涨停 >=3 次的非同日启动标的 (主升期内晚几天
       启动或同日 13:00 后封板);
-    - patch 补涨 / patch_leader 补涨龙: 首次涨停在龙头断板日或之后,
-      连板 >= patch_min_boards 为补涨龙;
+    - patch 补涨 / patch_leader 补涨龙: 龙头断板后震荡观察期进入过接力
+      候选池、但未确认接力的标的, 且阶段内最大连板 >= patch_aux_boards
+      (单日即死的候选仍归 misc/follow); 连板 >= patch_min_boards 为补涨龙;
     - misc 杂毛: 其余偶尔涨停 (<=2 次) 的标的。
     """
     trend_syms = trend_syms or set()
@@ -1652,8 +2101,8 @@ def _fill_roles(
                 st["members"] = []
                 continue
             lead = st.get("leader")
-            break_d = st.get("break_date")
-            break_i = day_idx.get(break_d) if break_d else None
+            # 补涨候选: 龙头断板后震荡观察期进入接力候选池、但未确认接力的标的
+            patch_set = set(st.get("patch_pool") or [])
             # 阶段区间内题材涨停过的标的
             stats: dict[str, dict[str, Any]] = {}
             for sym in universe:
@@ -1732,7 +2181,10 @@ def _fill_roles(
                     role = "leader"
                 elif sym in trend_syms:
                     role = "trend"
-                elif break_i is not None and m["first_idx"] >= break_i:
+                elif (
+                    sym in patch_set
+                    and m["max_boards"] >= patch_aux_boards
+                ):
                     role = (
                         "patch_leader"
                         if m["max_boards"] >= patch_min_boards

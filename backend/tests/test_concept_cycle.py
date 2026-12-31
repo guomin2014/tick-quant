@@ -454,6 +454,44 @@ def test_non_theme_concept_limit_up_excluded_from_cycle(tmp_path):
     assert res["overview"]["status"] == "未启动"
 
 
+def test_manual_stages_rebuild_intervals_with_anchored_leader():
+    """手动阶段划分: 按给定区间与锚定龙头重建单链多阶段。"""
+    days = _days(date(2026, 12, 1), 8)
+    iso = [d.isoformat() for d in days]
+    specs = {
+        "000001.SZ": {
+            0: {"up": True, "boards": 1, "pct": 0.10},
+            1: {"up": True, "boards": 2, "pct": 0.10},
+        },
+        # 次阶段锚定龙头 (代码前缀解析), D3 起连续涨停
+        "000003.SZ": {
+            3: {"up": True, "boards": 1, "pct": 0.10},
+            4: {"up": True, "boards": 2, "pct": 0.10},
+            5: {"up": True, "boards": 3, "pct": 0.10},
+            6: {"up": True, "boards": 4, "pct": 0.10},
+            7: {"up": True, "boards": 5, "pct": 0.10},
+        },
+    }
+    res = _run(days, specs, manual_stages=[
+        {"name": "启动期", "start": iso[0], "end": iso[2], "leader": "000001"},
+        {"name": "主升期", "start": iso[3], "end": iso[7], "leader": "000003"},
+    ])
+    assert len(res["chains"]) == 1
+    stages = res["chains"][0]["stages"]
+    assert [(s["stage"], s["name"], s["leader"], s["start"], s["end"]) for s in stages] == [
+        (1, "启动期", "000001.SZ", iso[0], iso[2]),
+        (2, "主升期", "000003.SZ", iso[3], iso[7]),
+    ]
+    # 第一阶段龙头 D2 断板, 阶段2按手动起点 D3 启动
+    assert stages[0]["break_date"] == iso[2]
+    r3 = _row(res, iso[3])
+    assert r3["event"] == "补位龙启动" and r3["symbol"] == "000003.SZ"
+    assert r3["stage"] == 2 and r3["boards"] == "1板"
+    # 每个交易日仅一条事件/情绪记录
+    dates = [e["date"] for e in res["events"]]
+    assert dates == iso
+
+
 def test_concept_tag_switch_resets_cycle_board_streak(tmp_path):
     """同日概念标签切到其它概念会打断本分组的连板计数, 阶段起点需从新序列开始。"""
     days = _days(date(2026, 12, 1), 7)

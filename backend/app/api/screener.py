@@ -2241,6 +2241,7 @@ def _concept_cycle_fingerprint(params: dict[str, Any], cycle: dict[str, int]) ->
         params["excluded_concepts"],
         cycle,
         params["stock_mappings"],
+        params.get("manual_stages"),
     )
 
 
@@ -2275,6 +2276,7 @@ def concept_leader_cycle_get(
     climax_ratio: float = Query(0.5, ge=0.1, le=1.0),
     yizi_min: int = Query(3, ge=1, le=10),
     fade_neg_days: int = Query(2, ge=1, le=10),
+    manual_stages: str | None = Query(None, description="手动阶段划分 JSON: [{name,start,end,leader}]"),
 ):
     """读取本地缓存的题材接力周期分析; 无缓存返回 found=false。
 
@@ -2293,6 +2295,16 @@ def concept_leader_cycle_get(
         exclude_concepts=exclude_concepts,
         stock_mappings=stock_mappings,
     )
+    if manual_stages:
+        import json as _json
+
+        try:
+            parsed_stages = _json.loads(manual_stages)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=f"manual_stages JSON 非法: {exc}") from exc
+        if not isinstance(parsed_stages, list):
+            raise HTTPException(status_code=400, detail="manual_stages 必须是数组")
+        params["manual_stages"] = parsed_stages
     cycle = _cycle_params_dict(
         cycle_window, leader_min_boards, relay_min_boards, oscillation_days,
         down_streak, fade_limit_downs, divergence_min_breaks,
@@ -2339,6 +2351,8 @@ class ConceptLeaderCycleRequest(BaseModel):
     climax_ratio: float = 0.5
     yizi_min: int = 3
     fade_neg_days: int = 2
+    leader_overrides: list[dict[str, Any]] | None = None
+    manual_stages: list[dict[str, Any]] | None = None
 
 
 @router.post("/concept-leader/cycle")
@@ -2396,7 +2410,7 @@ def concept_leader_cycle_post(request: Request, req: ConceptLeaderCycleRequest):
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     repo = request.app.state.repo
-    analysis = concept_cycle.build_cycle_analysis(
+    record = _build_cycle_record(
         repo,
         tab_key=req.tab_key.strip(),
         window_days=window_days,
@@ -2404,29 +2418,69 @@ def concept_leader_cycle_post(request: Request, req: ConceptLeaderCycleRequest):
         leader_days=leader_days,
         top_n=top_n,
         mappings=mappings,
+        excluded=excluded,
+        stock_rules=stock_rules,
+        cycle=cycle,
+        leader_overrides=req.leader_overrides,
+        manual_stages=req.manual_stages,
+    )
+    fp = _concept_cycle_fingerprint(
+        {
+            "tab_key": req.tab_key.strip(),
+            "window_days": window_days,
+            "recent_days": recent_days,
+            "leader_days": leader_days,
+            "top_n": top_n,
+            "mappings": mappings,
+            "excluded_concepts": excluded,
+            "stock_mappings": stock_rules,
+            "manual_stages": req.manual_stages,
+        },
+        cycle,
+    )
+    record["fingerprint"] = fp
+    concept_cycle.save_cycle(repo.store.data_dir, fp, record)
+    return {"found": True, "fingerprint": fp, **record}
+
+
+def _build_cycle_record(
+    repo: Any,
+    *,
+    tab_key: str,
+    window_days: int,
+    recent_days: int,
+    leader_days: int,
+    top_n: int,
+    mappings: list[Any],
+    excluded: set[str],
+    stock_rules: list[Any],
+    cycle: dict[str, int],
+    leader_overrides: list[dict[str, Any]] | None = None,
+    manual_stages: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """运行状态机并组装缓存记录 (不含 fingerprint, 由调用方计算写入)。"""
+    from app.services import concept_cycle
+
+    analysis = concept_cycle.build_cycle_analysis(
+        repo,
+        tab_key=tab_key,
+        window_days=window_days,
+        recent_days=recent_days,
+        leader_days=leader_days,
+        top_n=top_n,
+        mappings=mappings,
         excluded_concepts=excluded,
         stock_mappings=stock_rules,
+        leader_overrides=leader_overrides,
+        manual_stages=manual_stages,
         **cycle,
     )
     if analysis.get("error"):
         raise HTTPException(status_code=404, detail=analysis["error"])
 
-    data_dir = repo.store.data_dir
-    params = {
-        "tab_key": req.tab_key.strip(),
-        "window_days": window_days,
-        "recent_days": recent_days,
-        "leader_days": leader_days,
-        "top_n": top_n,
-        "mappings": mappings,
-        "excluded_concepts": excluded,
-        "stock_mappings": stock_rules,
-    }
-    fp = _concept_cycle_fingerprint(params, cycle)
-    record = {
+    return {
         "version": 1,
-        "fingerprint": fp,
-        "tab_key": req.tab_key.strip(),
+        "tab_key": tab_key,
         "theme": analysis.get("theme"),
         "window_end": analysis.get("as_of"),
         "window_start": analysis.get("window_start"),
@@ -2455,10 +2509,113 @@ def concept_leader_cycle_post(request: Request, req: ConceptLeaderCycleRequest):
                 }
                 for r in stock_rules
             ],
+            "manual_stages": concept_cycle.normalize_manual_stages(manual_stages),
             "cycle": cycle,
         },
         **{k: v for k, v in analysis.items() if k not in ("params",)},
     }
+
+
+class ConceptCycleEditRequest(BaseModel):
+    """接力周期手动编辑: 角色标记 / 事件字段, 直接改写已缓存记录。"""
+
+    fingerprint: str
+    member_role: dict[str, Any] | None = None
+    event_edits: list[dict[str, Any]] | None = None
+
+
+@router.post("/concept-leader/cycle/edit")
+def concept_leader_cycle_edit(request: Request, req: ConceptCycleEditRequest):
+    """对已生成的接力周期记录应用手动修改并落盘。
+
+    member_role: {chain, stage, symbol, role} — role=leader 时同步切换阶段龙头
+      (事件个股列/板数随之改写); role 为空时清除标记。
+    event_edits: [{date, sentiment?, event?, verdict?}] — 按日期改事件行字段。
+    """
+    from app.services import concept_cycle
+
+    fp = (req.fingerprint or "").strip()
+    if not fp:
+        raise HTTPException(status_code=400, detail="fingerprint 不能为空")
+    data_dir = request.app.state.repo.store.data_dir
+    record = concept_cycle.load_cycle(data_dir, fp)
+    if record is None:
+        raise HTTPException(status_code=404, detail="周期分析不存在或已过期, 请重新分析")
+    if not concept_cycle.apply_cycle_edits(
+        record, member_role=req.member_role, event_edits=req.event_edits,
+    ):
+        raise HTTPException(status_code=400, detail="无有效修改内容")
+    concept_cycle.save_cycle(data_dir, fp, record)
+    return {"found": True, "fingerprint": fp, **record}
+
+
+class ConceptCycleRefreshRequest(BaseModel):
+    """接力周期刷新: 按记录中手动标记的连板龙重跑状态机。"""
+
+    fingerprint: str
+
+
+@router.post("/concept-leader/cycle/refresh")
+def concept_leader_cycle_refresh(request: Request, req: ConceptCycleRefreshRequest):
+    """按修改后的龙头刷新各阶段: 重跑状态机 (阶段时间/情绪判定重算),
+    成员类型标记 (manual_role) 按 (链,阶段,标的) 保留。
+    """
+    import json as _json
+
+    from app.services import concept_cycle
+    from app.services.concept_leader import (
+        parse_concept_mappings,
+        parse_excluded_concepts,
+        parse_stock_mappings,
+    )
+
+    fp = (req.fingerprint or "").strip()
+    if not fp:
+        raise HTTPException(status_code=400, detail="fingerprint 不能为空")
+    repo = request.app.state.repo
+    data_dir = repo.store.data_dir
+    old = concept_cycle.load_cycle(data_dir, fp)
+    if old is None:
+        raise HTTPException(status_code=404, detail="周期分析不存在或已过期, 请重新分析")
+
+    saved = old.get("params") or {}
+    try:
+        mappings = parse_concept_mappings(_json.dumps(saved.get("mappings") or []))
+        excluded = parse_excluded_concepts(_json.dumps(saved.get("excluded") or []))
+        stock_rules = parse_stock_mappings(_json.dumps(saved.get("stock_mappings") or []))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    record = _build_cycle_record(
+        repo,
+        tab_key=str(old.get("tab_key") or saved.get("tab_key") or ""),
+        window_days=int(saved.get("window_days") or 30),
+        recent_days=int(saved.get("recent_days") or 3),
+        leader_days=int(saved.get("leader_days") or 5),
+        top_n=int(saved.get("top_n") or 10),
+        mappings=mappings,
+        excluded=excluded,
+        stock_rules=stock_rules,
+        cycle=dict(saved.get("cycle") or {}),
+        leader_overrides=concept_cycle.collect_leader_overrides(old),
+        manual_stages=saved.get("manual_stages"),
+    )
+    concept_cycle.reapply_manual_marks(old, record)
+    # 指纹按当前逻辑版本重算: 规则升级后刷新结果落在新指纹下,
+    # 前端拿到返回的 fingerprint 即可继续编辑
+    fp = concept_cycle.params_fingerprint(
+        str(old.get("tab_key") or saved.get("tab_key") or ""),
+        int(saved.get("window_days") or 30),
+        int(saved.get("recent_days") or 3),
+        int(saved.get("leader_days") or 5),
+        int(saved.get("top_n") or 10),
+        mappings,
+        excluded,
+        dict(saved.get("cycle") or {}),
+        stock_rules,
+        saved.get("manual_stages"),
+    )
+    record["fingerprint"] = fp
     concept_cycle.save_cycle(data_dir, fp, record)
     return {"found": True, "fingerprint": fp, **record}
 
