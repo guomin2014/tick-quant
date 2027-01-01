@@ -121,11 +121,44 @@ async function settle() {
   await act(async () => { await new Promise(resolve => setTimeout(resolve, 30)) })
 }
 
-async function mount(setup?: () => void) {
+const defaultConfig = {
+  topN: 10, windowDays: 30, recentDays: 3, leaderDays: 5,
+  mappings: [], stockMappings: [], excludedConcepts: [],
+  minLimitCount: 0, recentLimitDays: 0,
+}
+
+const defaultCycleStored = {
+  modes: {}, manualStages: {}, configs: {}, hideMisc: false,
+}
+
+async function mount(
+  setup?: () => void,
+  opts?: {
+    backendConfig?: Record<string, unknown> | null
+    backendCycleConfig?: Record<string, unknown> | null
+  },
+) {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
   localStorage.clear()
   setup?.()
   vi.spyOn(api, 'conceptLeader').mockResolvedValue(leaderResult as any)
+  vi.spyOn(api, 'conceptLeaderConfigGet').mockResolvedValue(
+    opts?.backendConfig
+      ? { exists: true, config: { ...defaultConfig, ...opts.backendConfig } as any }
+      : { exists: false, config: defaultConfig as any },
+  )
+  vi.spyOn(api, 'conceptLeaderConfigPut').mockImplementation(async cfg => ({ exists: true, config: cfg }))
+  vi.spyOn(api, 'conceptLeaderCycleConfigGet').mockResolvedValue(
+    opts?.backendCycleConfig
+      ? {
+          exists: true,
+          config: { ...defaultCycleStored, ...opts.backendCycleConfig } as any,
+        }
+      : { exists: false, config: defaultCycleStored as any },
+  )
+  vi.spyOn(api, 'conceptLeaderCycleConfigPut').mockImplementation(
+    async cfg => ({ exists: true, config: cfg }),
+  )
   vi.spyOn(api, 'conceptLeaderCycleGet').mockResolvedValue(cycle)
   vi.spyOn(api, 'conceptLeaderCycleAnalyze').mockResolvedValue(cycle)
   host = document.createElement('div')
@@ -347,4 +380,206 @@ it('日期表头提示显示当日涨停/跌停/上涨/下跌家数, 并移除�
   expect(d3.title).not.toContain('点击筛选当日有涨停或跌停的股票')
   // 阶段信息仍保留在提示中
   expect(d1.title).toContain('阶段')
+})
+
+
+it('后端已保存配置时优先使用后端配置并同步回本地缓存', async () => {
+  await mount(
+    () => {
+      localStorage.setItem('concept-leader-config', JSON.stringify({ ...defaultConfig, topN: 5 }))
+    },
+    {
+      backendConfig: {
+        topN: 12,
+        windowDays: 20,
+        recentDays: 4,
+        leaderDays: 6,
+        minLimitCount: 2,
+        recentLimitDays: 5,
+        excludedConcepts: ['其他'],
+        mappings: [{ from: '算力', to: '机器人' }],
+        stockMappings: [{ symbol: '000001.SZ', to: '机器人' }],
+      },
+    },
+  )
+  await settle()
+  expect(api.conceptLeader).toHaveBeenLastCalledWith(expect.objectContaining({
+    topN: 12,
+    windowDays: 20,
+    recentDays: 4,
+    leaderDays: 6,
+    excludedConcepts: ['其他'],
+    mappings: [{ from: '算力', to: '机器人' }],
+    stockMappings: [{ symbol: '000001.SZ', to: '机器人' }],
+  }))
+  const local = JSON.parse(localStorage.getItem('concept-leader-config')!)
+  expect(local.topN).toBe(12)
+  expect(local.windowDays).toBe(20)
+  expect(local.minLimitCount).toBe(2)
+  expect(api.conceptLeaderConfigPut).not.toHaveBeenCalled()
+})
+
+it('后端尚无配置时把本地旧配置迁移保存到后端', async () => {
+  await mount(() => {
+    localStorage.setItem('concept-leader-config', JSON.stringify({
+      ...defaultConfig, topN: 15, excludedConcepts: ['旧概念'],
+    }))
+  })
+  await settle()
+  expect(api.conceptLeaderConfigPut).toHaveBeenCalledWith(expect.objectContaining({
+    topN: 15,
+    excludedConcepts: ['旧概念'],
+  }))
+  expect(api.conceptLeader).toHaveBeenLastCalledWith(expect.objectContaining({ topN: 15 }))
+})
+
+it('配置弹窗保存时写入后端并以后端返回值为准; 保存失败不关闭弹窗', async () => {
+  await mount()
+  await act(async () => {
+    host.querySelector<HTMLButtonElement>('button[title="配置"]')!.click()
+  })
+  const dialog = host.querySelector('[role="dialog"]')!
+  expect(dialog.textContent).toContain('概念龙头配置')
+  const numberInputs = dialog.querySelectorAll<HTMLInputElement>('input[type="number"]')
+  const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
+  await act(async () => {
+    setter.call(numberInputs[1], '16')
+    numberInputs[1].dispatchEvent(new Event('input', { bubbles: true }))
+    numberInputs[1].dispatchEvent(new Event('blur', { bubbles: true }))
+  })
+
+  vi.mocked(api.conceptLeaderConfigPut).mockRejectedValueOnce(new Error('保存失败测试'))
+  const saveBtn = () => [...dialog.querySelectorAll<HTMLButtonElement>('button')]
+    .find(b => b.textContent?.trim() === '保存')!
+  await act(async () => { saveBtn().click() })
+  await settle()
+  expect(host.querySelector('[role="dialog"]')).toBeTruthy()
+  expect(host.querySelector('[role="alert"]')?.textContent).toContain('保存失败测试')
+
+  await act(async () => { saveBtn().click() })
+  await settle()
+  expect(api.conceptLeaderConfigPut).toHaveBeenLastCalledWith(expect.objectContaining({ topN: 16 }))
+  expect(host.querySelector('[role="dialog"]')).toBeNull()
+  expect(JSON.parse(localStorage.getItem('concept-leader-config')!).topN).toBe(16)
+})
+
+
+it('后端已保存情绪周期配置时优先使用后端配置并同步回本地缓存', async () => {
+  const backendStages = [
+    { name: '启动', start: '2026-12-01', end: '2026-12-02', leader: '000001.SZ' },
+  ]
+  await mount(
+    () => {
+      localStorage.setItem('concept-leader-cycle-modes', JSON.stringify({ 'concept:测试': 'default' }))
+    },
+    {
+      backendCycleConfig: {
+        modes: { 'concept:测试': 'custom' },
+        manualStages: { 'concept:测试': backendStages },
+        configs: {
+          'concept:测试': {
+            climaxUps: 9, extremeUps: 20, icePointDowns: 6, oscClimaxUps: 8, relayMinBoards: 5,
+          },
+        },
+        hideMisc: true,
+      },
+    },
+  )
+  await settle()
+  expect(api.conceptLeaderCycleGet).toHaveBeenCalledWith(expect.objectContaining({
+    tabKey: 'concept:测试',
+    climaxUps: 9,
+    extremeUps: 20,
+    icePointDowns: 6,
+    oscClimaxUps: 8,
+    relayMinBoards: 5,
+    manualStages: backendStages,
+  }))
+  expect(JSON.parse(localStorage.getItem('concept-leader-cycle-modes')!)).toEqual({
+    'concept:测试': 'custom',
+  })
+  expect(JSON.parse(localStorage.getItem('concept-leader-cycle-manual-stages')!)).toEqual({
+    'concept:测试': backendStages,
+  })
+  expect(JSON.parse(localStorage.getItem('concept-leader-cycle-hide-misc')!)).toBe(true)
+  expect(api.conceptLeaderCycleConfigPut).not.toHaveBeenCalled()
+})
+
+it('后端尚无情绪周期配置时把本地旧配置迁移保存到后端', async () => {
+  const stages = [{ name: '自定义', start: '2026-12-01', end: '2026-12-03', leader: '' }]
+  await mount(() => {
+    localStorage.setItem('concept-leader-cycle-modes', JSON.stringify({ 'concept:测试': 'custom' }))
+    localStorage.setItem('concept-leader-cycle-manual-stages', JSON.stringify({ 'concept:测试': stages }))
+    localStorage.setItem('concept-leader-cycle-configs', JSON.stringify({
+      'concept:测试': { climaxUps: 8, extremeUps: 16, icePointDowns: 4, oscClimaxUps: 6, relayMinBoards: 3 },
+    }))
+    localStorage.setItem('concept-leader-cycle-hide-misc', 'true')
+  })
+  await settle()
+  expect(api.conceptLeaderCycleConfigPut).toHaveBeenCalledWith({
+    modes: { 'concept:测试': 'custom' },
+    manualStages: { 'concept:测试': stages },
+    configs: {
+      'concept:测试': {
+        climaxUps: 8, extremeUps: 16, icePointDowns: 4, oscClimaxUps: 6, relayMinBoards: 3,
+      },
+    },
+    hideMisc: true,
+  })
+})
+
+it('情绪周期设置保存失败不关闭弹窗, 重试成功后写入后端并关闭', async () => {
+  await mount(() => {
+    localStorage.setItem('concept-leader-cycle-modes', JSON.stringify({ 'concept:测试': 'default' }))
+  })
+  await settle()
+  const trigger = [...host.querySelectorAll<HTMLButtonElement>('button')]
+    .find(b => b.textContent?.trim() === '情绪周期')!
+  await act(async () => trigger.click())
+  const dialog = host.querySelector('[role="dialog"]')!
+  vi.mocked(api.conceptLeaderCycleConfigPut).mockRejectedValueOnce(new Error('周期保存失败测试'))
+  const saveBtn = () => [...dialog.querySelectorAll<HTMLButtonElement>('button')]
+    .find(b => b.textContent?.includes('保存并重建'))!
+  await act(async () => saveBtn().click())
+  await settle()
+  expect(host.querySelector('[role="dialog"]')).toBeTruthy()
+  expect(host.querySelector('[role="alert"]')?.textContent).toContain('周期保存失败测试')
+
+  await act(async () => saveBtn().click())
+  await settle()
+  expect(api.conceptLeaderCycleConfigPut).toHaveBeenLastCalledWith(expect.objectContaining({
+    modes: { 'concept:测试': 'default' },
+    manualStages: {},
+  }))
+  expect(host.querySelector('[role="dialog"]')).toBeNull()
+})
+
+it('周期明细隐藏杂毛开关持久化到后端并同步本地缓存', async () => {
+  await mount(() => {
+    localStorage.setItem('concept-leader-cycle-modes', JSON.stringify({ 'concept:测试': 'default' }))
+  })
+  await settle()
+  const trigger = [...host.querySelectorAll<HTMLButtonElement>('button')]
+    .find(b => b.textContent?.trim() === '情绪周期')!
+  await act(async () => trigger.click())
+  const settingsDialog = host.querySelector('[role="dialog"]')!
+  const detailBtn = [...settingsDialog.querySelectorAll<HTMLButtonElement>('button')]
+    .find(b => b.textContent?.includes('查看周期明细'))!
+  vi.mocked(api.conceptLeaderCycleGet).mockResolvedValue({
+    ...cycle,
+    overview: { theme: '测试', stage: '阶段一', status: '进行中', confidence: 0.8 },
+  } as any)
+  await act(async () => detailBtn.click())
+  await settle()
+  const card = host.querySelector('#concept-leader-cycle-title')!.closest('[role="dialog"]')!
+  const hideLabel = [...card.querySelectorAll('label')]
+    .find(l => l.textContent?.includes('隐藏杂毛'))!
+  const checkbox = hideLabel.querySelector<HTMLInputElement>('input[type="checkbox"]')!
+  expect(checkbox.checked).toBe(false)
+  await act(async () => checkbox.click())
+  await settle()
+  expect(api.conceptLeaderCycleConfigPut).toHaveBeenLastCalledWith(expect.objectContaining({
+    hideMisc: true,
+  }))
+  expect(JSON.parse(localStorage.getItem('concept-leader-cycle-hide-misc')!)).toBe(true)
 })

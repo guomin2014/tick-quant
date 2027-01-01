@@ -127,6 +127,7 @@ def _cycle_record(
     as_of: str,
     generated_at: str,
     stages: list[dict],
+    params: dict | None = None,
 ) -> dict:
     return {
         "tab_key": tab_key,
@@ -135,6 +136,7 @@ def _cycle_record(
         "generated_at": generated_at,
         "window_start": "2026-11-13",
         "window_end": "2026-12-31",
+        "params": params or {},
         "chains": [{"chain": 1, "status": "进行中", "stages": stages}],
     }
 
@@ -146,7 +148,8 @@ def test_concept_cycles_in_range_matches_stock_concept_and_picks_latest_cache(tm
     ])
     old_stage = {
         "chain": 1, "stage": 1, "leader": "002148.SZ", "start": "2026-11-13",
-        "end": "2026-11-19", "peak_boards": 4, "members": [{"symbol": "002148.SZ", "name": "北纬科技"}],
+        "end": "2026-11-19", "peak_boards": 4,
+        "members": [{"symbol": "002148.SZ", "name": "北纬科技"}],
     }
     new_stages = [
         {
@@ -195,6 +198,139 @@ def test_concept_cycles_in_range_returns_empty_without_cycle_cache(tmp_path):
     svc = StockConceptService(tmp_path)
     assert svc.concept_cycles_in_range("603370.SH") == {"symbol": "603370.SH", "items": []}
     assert svc.concept_cycles_in_range("") == {"symbol": "", "items": []}
+
+
+def test_concept_cycles_in_range_applies_cache_mappings_with_date_windows(tmp_path):
+    """天融信场景: 原始概念经周期缓存 params.mappings 按日期映射到「量子科技」。"""
+    _write_ext(tmp_path, date(2026, 12, 16), [("002212.SZ", "AI安全")])
+    _write_ext(tmp_path, date(2026, 12, 26), [("002212.SZ", "AI安全")])  # 映射窗口外
+    _write_ext(tmp_path, date(2026, 12, 28), [("002212.SZ", "量子科技/网络安全")])
+    _write_ext(tmp_path, date(2026, 12, 29), [("002212.SZ", "AI安全/AI应用")])
+    _write_ext(tmp_path, date(2026, 12, 31), [("002212.SZ", "AI安全")])
+    stage = {
+        "chain": 1, "stage": 1, "leader": "002212.SZ", "start": "2026-12-16",
+        "end": "2026-12-31", "peak_boards": 3,
+        "members": [{"symbol": "002212.SZ", "name": "天融信"}],
+    }
+    _write_cycle(tmp_path, "quantum", _cycle_record(
+        "concept:量子科技", as_of="2026-12-31", generated_at="2026-12-31T15:00:00+00:00",
+        stages=[stage],
+        params={"mappings": [
+            {
+                "from": "AI安全", "to": "量子科技",
+                "start_date": "2026-12-01", "end_date": "2026-12-25",
+            },
+            {
+                "from": "量子科技/网络安全", "to": "量子科技",
+                "start_date": "2026-12-01", "end_date": "2026-12-28",
+            },
+            {
+                "from": "AI安全/AI应用", "to": "量子科技",
+                "start_date": "2026-12-29", "end_date": "2026-12-29",
+            },
+            {
+                "from": "AI安全", "to": "量子科技",
+                "start_date": "2026-12-30", "end_date": "2026-12-31",
+            },
+        ]},
+    ))
+
+    svc = StockConceptService(tmp_path)
+    result = svc.concept_cycles_in_range(
+        "002212.SZ", start=date(2026, 12, 1), end=date(2026, 12, 31),
+    )
+    assert len(result["items"]) == 1
+    item = result["items"][0]
+    assert item["concept"] == "量子科技"
+    assert item["theme"] == "量子科技"
+    assert item["concept_days"] == ["2026-12-16", "2026-12-28", "2026-12-29", "2026-12-31"]
+    assert item["matched_concepts"] == [
+        "AI安全", "量子科技/网络安全", "AI安全/AI应用",
+    ]
+    assert item["fingerprint"] == "quantum"
+    assert item["stages"][0]["leader_name"] == "天融信"
+
+
+def test_concept_cycles_in_range_without_mapping_does_not_match_alias(tmp_path):
+    _write_ext(tmp_path, date(2026, 12, 16), [("002212.SZ", "AI安全")])
+    _write_cycle(tmp_path, "quantum", _cycle_record(
+        "concept:量子科技", as_of="2026-12-31", generated_at="2026-12-31T15:00:00+00:00",
+        stages=[{
+            "chain": 1, "stage": 1, "leader": "002212.SZ", "start": "2026-12-16",
+            "end": "2026-12-31", "peak_boards": 3,
+        }],
+    ))
+    svc = StockConceptService(tmp_path)
+    assert svc.concept_cycles_in_range("002212.SZ")["items"] == []
+
+
+def test_concept_cycles_in_range_stock_mapping_overrides_raw_concept(tmp_path):
+    """三未信安: 11-30 原始概念为机器人, 但标的映射到量子科技, 不应再命中机器人周期。"""
+    _write_ext(tmp_path, date(2026, 11, 30), [("688489.SH", "机器人")])
+    _write_ext(tmp_path, date(2026, 12, 3), [("688489.SH", "AI安全")])
+    _write_ext(tmp_path, date(2026, 12, 4), [("688489.SH", "量子科技")])
+    stage = {
+        "chain": 1, "stage": 1, "leader": "603232.SH", "start": "2026-11-30",
+        "end": "2026-12-31", "peak_boards": 4,
+    }
+    stock_rules = {"stock_mappings": [{
+        "symbol": "688489", "to": "量子科技",
+        "start_date": "2026-11-30", "end_date": "2026-11-30",
+    }]}
+    concept_rules = {"mappings": [{
+        "from": "AI安全", "to": "量子科技",
+        "start_date": "2026-12-01", "end_date": "2026-12-25",
+    }]}
+    _write_cycle(tmp_path, "robot", _cycle_record(
+        "concept:机器人", as_of="2026-12-31", generated_at="2026-12-31T13:00:00+00:00",
+        stages=[stage], params={**stock_rules, **concept_rules},
+    ))
+    _write_cycle(tmp_path, "quantum", _cycle_record(
+        "concept:量子科技", as_of="2026-12-31", generated_at="2026-12-31T15:00:00+00:00",
+        stages=[stage], params={**stock_rules, **concept_rules},
+    ))
+
+    svc = StockConceptService(tmp_path)
+    result = svc.concept_cycles_in_range(
+        "688489.SH", start=date(2026, 11, 1), end=date(2026, 12, 31),
+    )
+    assert [item["concept"] for item in result["items"]] == ["量子科技"]
+    item = result["items"][0]
+    assert item["concept_days"] == ["2026-11-30", "2026-12-03", "2026-12-04"]
+    assert item["matched_concepts"] == ["AI安全", "量子科技"]
+
+
+def test_concept_cycles_in_range_applies_stock_mappings(tmp_path):
+    _write_ext(tmp_path, date(2026, 12, 8), [("002212.SZ", "网络安全")])
+    _write_ext(tmp_path, date(2026, 12, 9), [("002212.SZ", "网络安全")])
+    stage = {
+        "chain": 1, "stage": 1, "leader": "002212.SZ", "start": "2026-12-08",
+        "end": "2026-12-31", "peak_boards": 3,
+    }
+    _write_cycle(tmp_path, "quantum", _cycle_record(
+        "concept:量子科技", as_of="2026-12-31", generated_at="2026-12-31T15:00:00+00:00",
+        stages=[stage],
+        params={"stock_mappings": [
+            {
+                "symbol": "002212", "to": "量子科技",
+                "start_date": "2026-12-08", "end_date": "2026-12-08",
+            },
+            {
+                "code": "002212", "to": "量子科技",
+                "start_date": "2026-12-09", "end_date": "2026-12-09",
+            },
+        ]},
+    ))
+
+    svc = StockConceptService(tmp_path)
+    result = svc.concept_cycles_in_range(
+        "002212.SZ", start=date(2026, 12, 1), end=date(2026, 12, 31),
+    )
+    assert len(result["items"]) == 1
+    item = result["items"][0]
+    assert item["concept"] == "量子科技"
+    assert item["concept_days"] == ["2026-12-08", "2026-12-09"]
+    assert item["theme"] == "量子科技"
 
 
 def test_stock_concept_cycles_api_validation_and_response(tmp_path):

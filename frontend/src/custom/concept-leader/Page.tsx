@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { ArrowDown, ArrowUp, ArrowUpDown, Crown, Flame, Plus, RefreshCw, Repeat, Settings2, X } from 'lucide-react'
+import { AlertCircle, ArrowDown, ArrowUp, ArrowUpDown, Crown, Flame, Plus, RefreshCw, Repeat, Settings2, X } from 'lucide-react'
 import { PageHeader } from '@/components/PageHeader'
 import { EmptyState } from '@/components/EmptyState'
 import { ErrorState } from '@/components/ErrorState'
@@ -12,6 +12,7 @@ import {
   type ConceptCycleStageSetting,
   type ConceptLeaderCell,
   type ConceptLeaderCycleAnalysis,
+  type ConceptLeaderCycleStoredConfig,
   type ConceptLeaderStock,
   type ConceptLeaderTab,
 } from '@/lib/api'
@@ -54,18 +55,19 @@ function clampInt(v: unknown, lo: number, hi: number, fallback: number): number 
   return Math.max(lo, Math.min(hi, Math.round(n)))
 }
 
-function loadConfig(): ConceptLeaderConfig {
-  const raw = storage.conceptLeaderConfig.get(DEFAULT_CONFIG)
-  const mappings: ConceptLeaderMappingRule[] = Array.isArray(raw?.mappings)
-    ? raw.mappings.map(m => ({
+/** 规范化本地/后端配置 (缺字段补默认值, 数值收敛到合法区间) */
+function parseConfig(raw: unknown): ConceptLeaderConfig {
+  const c = (raw && typeof raw === 'object' ? raw : {}) as Partial<ConceptLeaderConfig>
+  const mappings: ConceptLeaderMappingRule[] = Array.isArray(c.mappings)
+    ? c.mappings.map(m => ({
         from: String(m?.from ?? ''),
         to: String(m?.to ?? ''),
         start_date: m?.start_date ? String(m.start_date) : undefined,
         end_date: m?.end_date ? String(m.end_date) : undefined,
       }))
     : []
-  const stockMappings: ConceptLeaderStockMappingRule[] = Array.isArray(raw?.stockMappings)
-    ? raw.stockMappings.map(m => ({
+  const stockMappings: ConceptLeaderStockMappingRule[] = Array.isArray(c.stockMappings)
+    ? c.stockMappings.map(m => ({
         symbol: String(m?.symbol ?? ''),
         name: m?.name ? String(m.name) : undefined,
         to: String(m?.to ?? ''),
@@ -73,20 +75,101 @@ function loadConfig(): ConceptLeaderConfig {
         end_date: m?.end_date ? String(m.end_date) : undefined,
       }))
     : []
-  const excludedConcepts = Array.isArray(raw?.excludedConcepts)
-    ? Array.from(new Set(raw.excludedConcepts.map(x => String(x ?? '').trim()).filter(Boolean)))
+  const excludedConcepts = Array.isArray(c.excludedConcepts)
+    ? Array.from(new Set(c.excludedConcepts.map(x => String(x ?? '').trim()).filter(Boolean)))
     : []
   return {
-    topN: clampInt(raw?.topN, 1, 50, DEFAULT_CONFIG.topN),
-    windowDays: clampInt(raw?.windowDays, 1, 250, DEFAULT_CONFIG.windowDays),
-    recentDays: clampInt(raw?.recentDays, 1, 60, DEFAULT_CONFIG.recentDays),
-    leaderDays: clampInt(raw?.leaderDays, 1, 60, DEFAULT_CONFIG.leaderDays),
+    topN: clampInt(c.topN, 1, 50, DEFAULT_CONFIG.topN),
+    windowDays: clampInt(c.windowDays, 1, 250, DEFAULT_CONFIG.windowDays),
+    recentDays: clampInt(c.recentDays, 1, 60, DEFAULT_CONFIG.recentDays),
+    leaderDays: clampInt(c.leaderDays, 1, 60, DEFAULT_CONFIG.leaderDays),
     mappings,
     stockMappings,
     excludedConcepts,
-    minLimitCount: clampInt(raw?.minLimitCount, 0, 999, DEFAULT_CONFIG.minLimitCount),
-    recentLimitDays: clampInt(raw?.recentLimitDays, 0, 250, DEFAULT_CONFIG.recentLimitDays),
+    minLimitCount: clampInt(c.minLimitCount, 0, 999, DEFAULT_CONFIG.minLimitCount),
+    recentLimitDays: clampInt(c.recentLimitDays, 0, 250, DEFAULT_CONFIG.recentLimitDays),
   }
+}
+
+function loadConfig(): ConceptLeaderConfig {
+  return parseConfig(storage.conceptLeaderConfig.getOrNull())
+}
+
+/** 规范化情绪周期阶段列表 (丢弃起止时间缺失的旧数据) */
+function parseCycleStages(raw: unknown): ConceptCycleStageSetting[] {
+  if (!Array.isArray(raw)) return []
+  const out: ConceptCycleStageSetting[] = []
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue
+    const r = item as Record<string, unknown>
+    const start = String(r.start ?? '').trim()
+    const end = String(r.end ?? '').trim()
+    if (!start || !end) continue
+    out.push({
+      name: String(r.name ?? '').trim(),
+      start,
+      end,
+      leader: String(r.leader ?? '').trim(),
+    })
+  }
+  return out
+}
+
+/** 规范化后端/本地缓存中的情绪周期配置 (缺字段补默认值) */
+function parseCycleStoredConfig(raw: unknown): ConceptLeaderCycleStoredConfig {
+  const c = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>
+  const modes: Record<string, 'default' | 'custom'> = {}
+  if (c.modes && typeof c.modes === 'object' && !Array.isArray(c.modes)) {
+    for (const [key, value] of Object.entries(c.modes as Record<string, unknown>)) {
+      if (!key) continue
+      if (value === 'default' || value === 'custom') modes[key] = value
+    }
+  }
+  const manualStages: Record<string, ConceptCycleStageSetting[]> = {}
+  if (c.manualStages && typeof c.manualStages === 'object' && !Array.isArray(c.manualStages)) {
+    for (const [key, value] of Object.entries(c.manualStages as Record<string, unknown>)) {
+      const stages = parseCycleStages(value)
+      if (key && stages.length) manualStages[key] = stages
+    }
+  }
+  const configs: Record<string, Partial<ConceptCycleConfig>> = {}
+  if (c.configs && typeof c.configs === 'object' && !Array.isArray(c.configs)) {
+    for (const [key, value] of Object.entries(c.configs as Record<string, unknown>)) {
+      if (!key || !value || typeof value !== 'object') continue
+      configs[key] = normalizeCycleConfig(value as Partial<ConceptCycleConfig>)
+    }
+  }
+  return {
+    modes,
+    manualStages,
+    configs,
+    hideMisc: c.hideMisc === true,
+  }
+}
+
+function readLocalCycleStoredConfig(): ConceptLeaderCycleStoredConfig {
+  return parseCycleStoredConfig({
+    modes: storage.conceptLeaderCycleModes.getOrNull() ?? {},
+    manualStages: storage.conceptLeaderCycleManualStages.getOrNull() ?? {},
+    configs: storage.conceptLeaderCycleConfigs.getOrNull() ?? {},
+    hideMisc: storage.conceptLeaderCycleHideMisc.getOrNull() ?? false,
+  })
+}
+
+function hasLocalCycleStoredConfig(): boolean {
+  return (
+    storage.conceptLeaderCycleModes.getOrNull() != null
+    || storage.conceptLeaderCycleManualStages.getOrNull() != null
+    || storage.conceptLeaderCycleConfigs.getOrNull() != null
+    || storage.conceptLeaderCycleHideMisc.getOrNull() != null
+  )
+}
+
+function writeLocalCycleStoredConfig(cfg: ConceptLeaderCycleStoredConfig): void {
+  storage.conceptLeaderCycleModes.set(cfg.modes)
+  storage.conceptLeaderCycleManualStages.set(cfg.manualStages)
+  storage.conceptLeaderCycleConfigs.set(cfg.configs)
+  storage.conceptLeaderCycleHideMisc.set(cfg.hideMisc)
 }
 
 /** 所有数值配置统一收敛为合法整数, 避免旧本地配置/热更新状态缺字段时拼出非法查询参数 */
@@ -744,10 +827,25 @@ function ConfigDialog({
   onClose,
 }: {
   config: ConceptLeaderConfig
-  onSave: (next: ConceptLeaderConfig) => void
+  onSave: (next: ConceptLeaderConfig) => void | Promise<void>
   onClose: () => void
 }) {
   const [draft, setDraft] = useState<ConceptLeaderConfig>(config)
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState('')
+  const handleSave = async () => {
+    if (saving) return
+    setError('')
+    setSaving(true)
+    try {
+      await onSave(draft)
+      onClose()
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e))
+    } finally {
+      setSaving(false)
+    }
+  }
   return (
     <Modal
       onClose={onClose}
@@ -850,22 +948,27 @@ function ConfigDialog({
               onChange={stockMappings => setDraft(d => ({ ...d, stockMappings }))}
             />
           </div>
+          {error && (
+            <div role="alert" className="flex items-start gap-1.5 rounded border border-danger/30 bg-danger/10 px-2 py-1.5 text-[11px] text-danger">
+              <AlertCircle className="mt-px h-3.5 w-3.5 shrink-0" />
+              <span>{error}</span>
+            </div>
+          )}
         </div>
         <div className="flex justify-end gap-2 border-t border-border px-4 py-3">
           <button
             onClick={onClose}
-            className="rounded-lg border border-border px-3 py-1.5 text-xs text-secondary transition-colors hover:bg-elevated hover:text-foreground"
+            disabled={saving}
+            className="rounded-lg border border-border px-3 py-1.5 text-xs text-secondary transition-colors hover:bg-elevated hover:text-foreground disabled:opacity-50"
           >
             取消
           </button>
           <button
-            onClick={() => {
-              onSave(draft)
-              onClose()
-            }}
-            className="rounded-lg border border-accent/50 bg-accent/15 px-3 py-1.5 text-xs font-medium text-accent transition-colors hover:bg-accent/25"
+            onClick={() => { void handleSave() }}
+            disabled={saving}
+            className="rounded-lg border border-accent/50 bg-accent/15 px-3 py-1.5 text-xs font-medium text-accent transition-colors hover:bg-accent/25 disabled:opacity-50"
           >
-            保存
+            {saving ? '保存中…' : '保存'}
           </button>
         </div>
       </div>
@@ -1341,6 +1444,7 @@ function LeaderTable({
 
 export function ConceptLeader() {
   const [config, setConfig] = useState<ConceptLeaderConfig>(loadConfig)
+  const configTouchedRef = useRef(false)
   const [showConfig, setShowConfig] = useState(false)
   const [activeKey, setActiveKey] = useState('leader')
   const [previewSymbol, setPreviewSymbol] = useState<string | null>(null)
@@ -1350,15 +1454,13 @@ export function ConceptLeader() {
   const [aiTab, setAiTab] = useState<ConceptLeaderTab | null>(null)
   const [cycleSettingsTab, setCycleSettingsTab] = useState<ConceptLeaderTab | null>(null)
   const [cycleDetailTab, setCycleDetailTab] = useState<ConceptLeaderTab | null>(null)
-  const [manualStagesMap, setManualStagesMap] = useState<Record<string, ConceptCycleStageSetting[]>>(
-    () => storage.conceptLeaderCycleManualStages.get({}) ?? {},
+  const [cycleStored, setCycleStored] = useState<ConceptLeaderCycleStoredConfig>(
+    readLocalCycleStoredConfig,
   )
-  const [cycleModesMap, setCycleModesMap] = useState<Record<string, 'default' | 'custom'>>(
-    () => storage.conceptLeaderCycleModes.get({}) ?? {},
-  )
-  const [cycleConfigsMap, setCycleConfigsMap] = useState<Record<string, Partial<ConceptCycleConfig>>>(
-    () => storage.conceptLeaderCycleConfigs.get({}) ?? {},
-  )
+  const cycleTouchedRef = useRef(false)
+  const manualStagesMap = cycleStored.manualStages
+  const cycleModesMap = cycleStored.modes
+  const cycleConfigsMap = cycleStored.configs
   const [cycleState, setCycleState] = useState<{
     signature: string
     data: ConceptLeaderCycleAnalysis | null
@@ -1367,6 +1469,80 @@ export function ConceptLeader() {
   }>({ signature: '', data: null, loading: false })
   const [cycleRevision, setCycleRevision] = useState(0)
   const forceCycleRef = useRef(false)
+
+  // 后端配置为准: 有配置则覆盖本地缓存; 首次启用后端配置时把本地旧配置迁移上传
+  useEffect(() => {
+    let cancelled = false
+    ;(async () => {
+      try {
+        const res = await api.conceptLeaderConfigGet()
+        if (cancelled || configTouchedRef.current) return
+        if (res.exists) {
+          const next = parseConfig(res.config)
+          setConfig(next)
+          storage.conceptLeaderConfig.set(next)
+          return
+        }
+        const localRaw = storage.conceptLeaderConfig.getOrNull()
+        if (localRaw == null) return
+        const next = parseConfig(localRaw)
+        const saved = await api.conceptLeaderConfigPut(next)
+        if (cancelled || configTouchedRef.current) return
+        const persisted = parseConfig(saved.config)
+        setConfig(persisted)
+        storage.conceptLeaderConfig.set(persisted)
+      } catch {
+        // 后端不可用时沿用本地缓存, 不阻塞页面
+      }
+    })()
+    return () => { cancelled = true }
+  }, [])
+
+  const handleSaveConfig = useCallback(async (next: ConceptLeaderConfig) => {
+    const safe = sanitizeConfig(next)
+    configTouchedRef.current = true
+    const res = await api.conceptLeaderConfigPut(safe)
+    const persisted = parseConfig(res.config)
+    setConfig(persisted)
+    storage.conceptLeaderConfig.set(persisted)
+  }, [])
+
+  const applyCycleStored = useCallback((raw: ConceptLeaderCycleStoredConfig) => {
+    const parsed = parseCycleStoredConfig(raw)
+    setCycleStored(parsed)
+    writeLocalCycleStoredConfig(parsed)
+    return parsed
+  }, [])
+
+  const persistCycleStored = useCallback(async (next: ConceptLeaderCycleStoredConfig) => {
+    const safe = parseCycleStoredConfig(next)
+    cycleTouchedRef.current = true
+    const res = await api.conceptLeaderCycleConfigPut(safe)
+    return applyCycleStored(res.config)
+  }, [applyCycleStored])
+
+  // 情绪周期配置同样以后端为准; 后端尚无配置时把本地旧配置一次性迁移上传
+  useEffect(() => {
+    let cancelled = false
+    ;(async () => {
+      try {
+        const res = await api.conceptLeaderCycleConfigGet()
+        if (cancelled || cycleTouchedRef.current) return
+        if (res.exists) {
+          applyCycleStored(res.config)
+          return
+        }
+        if (!hasLocalCycleStoredConfig()) return
+        const local = readLocalCycleStoredConfig()
+        const saved = await api.conceptLeaderCycleConfigPut(local)
+        if (cancelled || cycleTouchedRef.current) return
+        applyCycleStored(saved.config)
+      } catch {
+        // 后端不可用时沿用本地缓存, 不阻塞页面
+      }
+    })()
+    return () => { cancelled = true }
+  }, [applyCycleStored])
 
   const toggleBoard = useCallback((key: BoardFilterKey) => {
     setBoardKeys(prev => {
@@ -1528,7 +1704,7 @@ export function ConceptLeader() {
     cycleState.signature !== cycleSignature || cycleState.loading
   )
 
-  const handleSaveCycleStages = useCallback((
+  const handleSaveCycleStages = useCallback(async (
     tabKey: string,
     mode: CycleMode,
     defs: ConceptCycleStageSetting[],
@@ -1537,23 +1713,36 @@ export function ConceptLeader() {
     const nextModes = { ...cycleModesMap }
     if (mode === 'off') delete nextModes[tabKey]
     else nextModes[tabKey] = mode
-    storage.conceptLeaderCycleModes.set(nextModes)
-    setCycleModesMap(nextModes)
 
     const nextStages = { ...manualStagesMap }
     if (mode === 'custom' && defs.length) nextStages[tabKey] = defs
     else delete nextStages[tabKey]
-    storage.conceptLeaderCycleManualStages.set(nextStages)
-    setManualStagesMap(nextStages)
 
     const nextConfigs = { ...cycleConfigsMap, [tabKey]: normalizeCycleConfig(cfg) }
-    storage.conceptLeaderCycleConfigs.set(nextConfigs)
-    setCycleConfigsMap(nextConfigs)
+    await persistCycleStored({
+      modes: nextModes,
+      manualStages: nextStages,
+      configs: nextConfigs,
+      hideMisc: cycleStored.hideMisc,
+    })
 
     setCycleSettingsTab(null)
     forceCycleRef.current = mode !== 'off'
     setCycleRevision(v => v + 1)
-  }, [cycleModesMap, manualStagesMap, cycleConfigsMap])
+  }, [cycleModesMap, manualStagesMap, cycleConfigsMap, cycleStored.hideMisc, persistCycleStored])
+
+  const handleHideMiscChange = useCallback(async (value: boolean) => {
+    const prev = cycleStored
+    setCycleStored({ ...cycleStored, hideMisc: value })
+    storage.conceptLeaderCycleHideMisc.set(value)
+    try {
+      await persistCycleStored({ ...cycleStored, hideMisc: value })
+    } catch {
+      // 后端保存失败时回滚开关, 避免前后端状态不一致
+      setCycleStored(prev)
+      storage.conceptLeaderCycleHideMisc.set(prev.hideMisc)
+    }
+  }, [cycleStored, persistCycleStored])
 
   const settingsLeaderOptions = useMemo(() => {
     if (!cycleSettingsTab) return []
@@ -1723,11 +1912,7 @@ export function ConceptLeader() {
       {showConfig && (
         <ConfigDialog
           config={config}
-          onSave={next => {
-            const safe = sanitizeConfig(next)
-            setConfig(safe)
-            storage.conceptLeaderConfig.set(safe)
-          }}
+          onSave={handleSaveConfig}
           onClose={() => setShowConfig(false)}
         />
       )}
@@ -1767,6 +1952,9 @@ export function ConceptLeader() {
           tab={cycleDetailTab}
           params={aiParams}
           cycleConfig={normalizeCycleConfig(cycleConfigsMap[cycleDetailTab.key])}
+          manualStages={manualStagesMap[cycleDetailTab.key] ?? []}
+          hideMisc={cycleStored.hideMisc}
+          onHideMiscChange={value => { void handleHideMiscChange(value) }}
           asOf={data.as_of}
           onClose={() => {
             setCycleDetailTab(null)

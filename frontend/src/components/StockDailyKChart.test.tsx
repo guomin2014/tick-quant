@@ -154,7 +154,7 @@ it('在概念与异动之间提供周期开关，默认关闭，开启后请求�
   expect(JSON.parse(localStorage.getItem('stock_daily_show_cycles')!)).toBe(true)
   const cycleQuery = queryCalls.filter(call => call.queryKey?.[0] === 'stock-concept-cycles').at(-1)!
   expect(cycleQuery.enabled).toBe(true)
-  expect(cycleQuery.queryKey).toEqual(['stock-concept-cycles', '605365.SH', expect.any(String), expect.any(String)])
+  expect(cycleQuery.queryKey).toEqual(['stock-concept-cycles', 'v2', '605365.SH', expect.any(String), expect.any(String)])
   expect(props().cycleRanges).toEqual([
     expect.objectContaining({ start: '2026-11-03', end: '2026-11-04', label: '一' }),
     expect.objectContaining({ start: '2026-11-05', end: '2026-11-06', label: '二' }),

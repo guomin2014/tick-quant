@@ -74,6 +74,7 @@ _CATEGORY_LABELS: dict[str, str] = {
     "ext_data": "扩展数据集配置",
     "sound_packs": "语音包",
     "history": "历史记录",
+    "concept_leader": "概念龙头配置",
     "preferences": "偏好设置",
     "secrets": "密钥",
     "auth": "访问凭证",
@@ -103,6 +104,7 @@ _CATEGORY_ORDER = (
     "ext_data",
     "sound_packs",
     "history",
+    "concept_leader",
     "preferences",
     "secrets",
     "auth",
@@ -220,6 +222,8 @@ def _classify(rel: PurePosixPath, data_dir: Path) -> tuple[str, Path] | None:
         return "lots", data_dir / Path(*parts)
     if len(parts) == 2 and parts[0] == "user_data":
         name = parts[1]
+        if name in ("concept_leader_config.json", "concept_leader_cycle_config.json"):
+            return "concept_leader", data_dir / "user_data" / name
         if name == "preferences.json":
             return "preferences", data_dir / "user_data" / "preferences.json"
         if name == "strategy_pool.json":
@@ -293,6 +297,8 @@ def _collect_backup_files(data_dir: Path) -> list[Path]:
     _glob(data_dir / "user_data" / "lots", "lot_*.json")
     for name in (
         "watchlist.parquet", "watchlist_groups.json", "preferences.json",
+        "concept_leader_config.json",
+        "concept_leader_cycle_config.json",
         "research_candidates.json", "alerts.jsonl", "assistant_sessions.json", "auth.json", "strategy_pool.json",
     ):
         p = data_dir / "user_data" / name
@@ -634,6 +640,18 @@ def _validate_payload(entry: _Entry, payload: bytes) -> None:
         from app.services import strategy_pool
 
         strategy_pool.validate_snapshot(_validate_json_object(payload, what="策略库配置 "))
+        return
+    if entry.category == "concept_leader":
+        from app.services import concept_leader_config
+
+        try:
+            document = _validate_json_object(payload, what="概念龙头配置 ")
+            if name == "concept_leader_cycle_config.json":
+                concept_leader_config.validate_cycle_document(document)
+            else:
+                concept_leader_config.validate_document(document)
+        except ValueError as exc:
+            raise ConfigBackupError(f"概念龙头配置无效：{exc}") from exc
         return
     if entry.category in ("sound_packs",):
         return  # 音频二进制, 无从校验内容, 路径白名单已限死

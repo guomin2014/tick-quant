@@ -18,6 +18,14 @@ function kv<T>(key: string) {
       } catch { /* ignore */ }
       return fallback
     },
+    /** 仅在本地存有合法 JSON 时返回, 用于区分「未保存」与「已保存」 */
+    getOrNull(): T | null {
+      try {
+        const raw = localStorage.getItem(key)
+        if (raw !== null) return JSON.parse(raw) as T
+      } catch { /* ignore */ }
+      return null
+    },
     set(val: T) {
       try { localStorage.setItem(key, JSON.stringify(val)) } catch { /* ignore */ }
     },

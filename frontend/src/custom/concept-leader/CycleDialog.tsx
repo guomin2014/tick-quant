@@ -13,7 +13,6 @@ import {
   type ConceptLeaderStockMappingRule,
   type ConceptLeaderTab,
 } from '@/lib/api'
-import { storage } from '@/lib/storage'
 import { Modal } from '@/components/Modal'
 import { cn } from '@/lib/cn'
 
@@ -31,6 +30,11 @@ interface Props {
   }
   /** 当前分组情绪周期算法配置 (阈值/候选判定/确认板数) */
   cycleConfig: ConceptCycleConfig
+  /** 当前分组已保存的手动阶段划分 */
+  manualStages?: ConceptCycleStageSetting[]
+  /** 是否隐藏杂毛成员 */
+  hideMisc: boolean
+  onHideMiscChange: (value: boolean) => void
   /** 当前统计窗口结束日 (data.as_of), 与缓存 window_end 比较判断是否过期 */
   asOf: string
   onClose: () => void
@@ -128,21 +132,27 @@ function memberStatAt(
  * 打开时先读本地缓存: 命中直接展示; 未命中同步计算并落盘。
  * 顶部概览栏 + 事件表 (点击行展开该阶段成员的截止统计)。
  */
-export function CycleDialog({ tab, params, cycleConfig, asOf, onClose }: Props) {
+export function CycleDialog({
+  tab,
+  params,
+  cycleConfig,
+  manualStages,
+  hideMisc,
+  onHideMiscChange,
+  asOf,
+  onClose,
+}: Props) {
   const [data, setData] = useState<ConceptLeaderCycleAnalysis | null>(null)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
   const [expanded, setExpanded] = useState<string | null>(null)
   const [elapsed, setElapsed] = useState(0)
   const [oscDays, setOscDays] = useState(3)
-  const [hideMisc, setHideMisc] = useState(() => storage.conceptLeaderCycleHideMisc.get(false))
   const [editBusy, setEditBusy] = useState(false)
   const [editError, setEditError] = useState('')
   const startedAtRef = useRef(0)
-  // 手动阶段划分: 阶段设置已移至列表页「情绪周期」设置弹窗, 这里只读取已保存口径
-  const [stageDefs] = useState<ConceptCycleStageSetting[]>(
-    () => storage.conceptLeaderCycleManualStages.get({})[tab.key] ?? [],
-  )
+  // 手动阶段划分: 阶段设置已在列表页「情绪周期」设置弹窗保存, 这里直接读取页面传入的配置
+  const stageDefs = useMemo(() => manualStages ?? [], [manualStages])
 
   /** 手动编辑 (角色标记/事件字段): 后端直接改写已存记录并返回最新内容 */
   const handleEdit = useCallback(async (payload: CycleEditPayload) => {
@@ -159,11 +169,6 @@ export function CycleDialog({ tab, params, cycleConfig, asOf, onClose }: Props) 
       setEditBusy(false)
     }
   }, [data?.fingerprint, editBusy, tab.key])
-
-  const handleHideMisc = useCallback((v: boolean) => {
-    setHideMisc(v)
-    storage.conceptLeaderCycleHideMisc.set(v)
-  }, [])
 
   /** 刷新最后一个阶段: 将新增交易日并入最后一个阶段并重新判定龙头/情绪, 历史阶段不变 */
   const handleRefresh = useCallback(async () => {
@@ -346,7 +351,7 @@ export function CycleDialog({ tab, params, cycleConfig, asOf, onClose }: Props) 
             <input
               type="checkbox"
               checked={hideMisc}
-              onChange={e => handleHideMisc(e.target.checked)}
+              onChange={e => onHideMiscChange(e.target.checked)}
               className="accent-accent"
             />
             隐藏杂毛

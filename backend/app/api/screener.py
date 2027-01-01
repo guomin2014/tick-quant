@@ -13,7 +13,7 @@ from dataclasses import asdict, replace
 from datetime import date, datetime
 from typing import Any, Literal, Optional
 
-from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi import APIRouter, Body, HTTPException, Query, Request
 from pydantic import BaseModel
 
 from app.config import settings
@@ -1999,6 +1999,52 @@ def concept_leader(
         stock_mappings=stock_rules,
         recent_days=recent_days,
     )
+
+
+@router.get("/concept-leader/config")
+def concept_leader_config_get(request: Request):
+    """读取概念龙头配置 (统计范围/过滤条件/过滤概念/分组与标的映射)。"""
+    from app.services import concept_leader_config
+
+    data_dir = request.app.state.repo.store.data_dir
+    config, exists = concept_leader_config.load(data_dir)
+    return {"exists": exists, "config": config}
+
+
+@router.put("/concept-leader/config")
+def concept_leader_config_put(request: Request, payload: dict[str, Any] = Body(...)):
+    """保存概念龙头配置 (原子写 data/user_data/concept_leader_config.json)。"""
+    from app.services import concept_leader_config
+
+    data_dir = request.app.state.repo.store.data_dir
+    try:
+        config = concept_leader_config.save(data_dir, payload)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"exists": True, "config": config}
+
+
+@router.get("/concept-leader/cycle-config")
+def concept_leader_cycle_config_get(request: Request):
+    """读取情绪周期配置 (各分组模式/手动阶段/算法阈值/隐藏杂毛开关)。"""
+    from app.services import concept_leader_config
+
+    data_dir = request.app.state.repo.store.data_dir
+    config, exists = concept_leader_config.load_cycle(data_dir)
+    return {"exists": exists, "config": config}
+
+
+@router.put("/concept-leader/cycle-config")
+def concept_leader_cycle_config_put(request: Request, payload: dict[str, Any] = Body(...)):
+    """保存情绪周期配置 (原子写 data/user_data/concept_leader_cycle_config.json)。"""
+    from app.services import concept_leader_config
+
+    data_dir = request.app.state.repo.store.data_dir
+    try:
+        config = concept_leader_config.save_cycle(data_dir, payload)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"exists": True, "config": config}
 
 
 def _concept_leader_params(

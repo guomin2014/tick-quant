@@ -117,7 +117,8 @@ export const QK = {
   limitLadder:          (asOf?: string) => ['limit-ladder', asOf] as const,
   conceptLeader:        (asOf: string | undefined, params: string) => ['concept-leader', asOf ?? '', params] as const,
   stockConcepts:        (symbol: string, start?: string, end?: string) => ['stock-concepts', symbol, start ?? '', end ?? ''] as const,
-  stockConceptCycles:   (symbol: string, start?: string, end?: string) => ['stock-concept-cycles', symbol, start ?? '', end ?? ''] as const,
+  // 版本号: 命中映射规则的口径变化后, 使旧的内存缓存响应失效并重新拉取
+  stockConceptCycles:   (symbol: string, start?: string, end?: string) => ['stock-concept-cycles', 'v2', symbol, start ?? '', end ?? ''] as const,
 
   // Backtest
   backtestStatus:       ['backtest-status'] as const,

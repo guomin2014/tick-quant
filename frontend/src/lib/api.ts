@@ -1844,6 +1844,39 @@ export interface ConceptLeaderMappingRule {
   end_date?: string | null
 }
 
+export interface ConceptLeaderStoredConfig {
+  topN: number
+  windowDays: number
+  recentDays: number
+  leaderDays: number
+  mappings: ConceptLeaderMappingRule[]
+  stockMappings: ConceptLeaderStockMappingRule[]
+  excludedConcepts: string[]
+  minLimitCount: number
+  recentLimitDays: number
+}
+
+export interface ConceptLeaderStoredConfigResponse {
+  exists: boolean
+  config: ConceptLeaderStoredConfig
+}
+
+export interface ConceptLeaderCycleStoredConfig {
+  /** 各分组情绪周期模式: 未记录视为不设置(off) */
+  modes: Record<string, 'default' | 'custom'>
+  /** 各分组手动阶段划分 */
+  manualStages: Record<string, ConceptCycleStageSetting[]>
+  /** 各分组算法阈值配置 */
+  configs: Record<string, Partial<ConceptCycleConfig>>
+  /** 周期明细弹窗是否隐藏杂毛 */
+  hideMisc: boolean
+}
+
+export interface ConceptLeaderCycleStoredConfigResponse {
+  exists: boolean
+  config: ConceptLeaderCycleStoredConfig
+}
+
 export interface ConceptLeaderStockMappingRule {
   /** 标的代码 (支持 000555 或 000555.SZ) */
   symbol: string
@@ -4826,6 +4859,32 @@ export const api = {
     if (end) params.set('end', end)
     return request<StockConceptCyclesResult>(`/api/screener/stock-concept-cycles?${params.toString()}`)
   },
+
+  /** 概念龙头配置: 读取后端持久化配置 (data/user_data/concept_leader_config.json) */
+  conceptLeaderConfigGet: () =>
+    request<ConceptLeaderStoredConfigResponse>('/api/screener/concept-leader/config', { quiet: true }),
+
+  /** 概念龙头配置: 保存后端配置 */
+  conceptLeaderConfigPut: (config: ConceptLeaderStoredConfig) =>
+    request<ConceptLeaderStoredConfigResponse>('/api/screener/concept-leader/config', {
+      method: 'PUT',
+      body: JSON.stringify(config),
+      quiet: true,
+    }),
+
+  /** 情绪周期配置: 读取后端持久化配置 (data/user_data/concept_leader_cycle_config.json) */
+  conceptLeaderCycleConfigGet: () =>
+    request<ConceptLeaderCycleStoredConfigResponse>('/api/screener/concept-leader/cycle-config', {
+      quiet: true,
+    }),
+
+  /** 情绪周期配置: 保存后端配置 */
+  conceptLeaderCycleConfigPut: (config: ConceptLeaderCycleStoredConfig) =>
+    request<ConceptLeaderCycleStoredConfigResponse>('/api/screener/concept-leader/cycle-config', {
+      method: 'PUT',
+      body: JSON.stringify(config),
+      quiet: true,
+    }),
 
   conceptLeader: (params: {
     asOf?: string

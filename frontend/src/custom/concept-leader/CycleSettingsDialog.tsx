@@ -18,7 +18,7 @@ interface Props {
   leaderOptions: { symbol: string; label: string }[]
   /** 当前已保存的算法配置 (情绪阈值/候选判定/确认板数) */
   cycleConfig?: ConceptCycleConfig
-  onSave: (mode: CycleMode, stages: ConceptCycleStageSetting[], config: ConceptCycleConfig) => void
+  onSave: (mode: CycleMode, stages: ConceptCycleStageSetting[], config: ConceptCycleConfig) => void | Promise<void>
   onClose: () => void
   onViewDetail?: () => void
 }
@@ -109,6 +109,7 @@ export function CycleSettingsDialog({
   )
   const [cfg, setCfg] = useState<ConceptCycleConfig>(() => normalizeCycleConfig(cycleConfig))
   const [error, setError] = useState('')
+  const [saving, setSaving] = useState(false)
 
   const switchMode = useCallback((next: CycleMode) => {
     setError('')
@@ -138,28 +139,35 @@ export function CycleSettingsDialog({
     setCfg(prev => ({ ...prev, ...patch }))
   }, [])
 
-  const handleSave = useCallback(() => {
+  const handleSave = useCallback(async () => {
+    if (saving) return
     const cfgErr = validateCycleConfig(cfg)
     if (cfgErr) {
       setError(cfgErr)
       return
     }
-    if (mode === 'off') {
-      onSave('off', [], cfg)
-      return
-    }
-    if (mode === 'default') {
-      onSave('default', [], cfg)
-      return
-    }
-    const { stages, error: err } = validateStageDraft(rows)
-    if (err) {
-      setError(err)
-      return
+    let stages: ConceptCycleStageSetting[] = []
+    if (mode === 'custom') {
+      const validated = validateStageDraft(rows)
+      if (validated.error) {
+        setError(validated.error)
+        return
+      }
+      stages = validated.stages
     }
     setError('')
-    onSave('custom', stages, cfg)
-  }, [cfg, mode, onSave, rows])
+    setSaving(true)
+    try {
+      const result = onSave(mode, mode === 'custom' ? stages : [], cfg)
+      if (result && typeof (result as PromiseLike<void>).then === 'function') {
+        await result
+      }
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e))
+    } finally {
+      setSaving(false)
+    }
+  }, [cfg, mode, onSave, rows, saving])
 
   return (
     <Modal
@@ -454,15 +462,17 @@ export function CycleSettingsDialog({
         <div className="ml-auto flex items-center gap-2">
           <button
             onClick={onClose}
-            className="px-3 py-1.5 rounded-btn text-[11px] text-muted hover:text-foreground transition-colors cursor-pointer"
+            disabled={saving}
+            className="px-3 py-1.5 rounded-btn text-[11px] text-muted hover:text-foreground transition-colors cursor-pointer disabled:opacity-50"
           >
             取消
           </button>
           <button
-            onClick={handleSave}
-            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-btn text-[11px] font-medium text-white bg-accent hover:bg-accent/90 transition-colors cursor-pointer"
+            onClick={() => { void handleSave() }}
+            disabled={saving}
+            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-btn text-[11px] font-medium text-white bg-accent hover:bg-accent/90 transition-colors cursor-pointer disabled:opacity-50"
           >
-            {mode === 'off' ? '保存' : '保存并重建'}
+            {saving ? '保存中…' : mode === 'off' ? '保存' : '保存并重建'}
           </button>
         </div>
       </div>

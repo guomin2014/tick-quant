@@ -142,6 +142,82 @@ class StockConceptService:
         return tab_key == f"concept:{concept}" or theme == concept
 
     @staticmethod
+    def _parse_optional_date(value: Any) -> date | None:
+        if not value:
+            return None
+        try:
+            return date.fromisoformat(str(value)[:10])
+        except ValueError:
+            return None
+
+    @classmethod
+    def _parse_concept_rules(
+        cls, raw: Any,
+    ) -> list[tuple[str, str, date | None, date | None]]:
+        """解析周期缓存 params.mappings (概念映射规则, 按行所属交易日生效)。"""
+        if not isinstance(raw, list):
+            return []
+        rules: list[tuple[str, str, date | None, date | None]] = []
+        for item in raw:
+            if not isinstance(item, dict):
+                continue
+            src = str(item.get("from") or "").strip()
+            dst = str(item.get("to") or "").strip()
+            if not src or not dst:
+                continue
+            rules.append((
+                src,
+                dst,
+                cls._parse_optional_date(item.get("start_date")),
+                cls._parse_optional_date(item.get("end_date")),
+            ))
+        return rules
+
+    @classmethod
+    def _parse_stock_rules(
+        cls, raw: Any,
+    ) -> list[tuple[str, str, date | None, date | None]]:
+        """解析周期缓存 params.stock_mappings (标的级分组映射)。"""
+        if not isinstance(raw, list):
+            return []
+        rules: list[tuple[str, str, date | None, date | None]] = []
+        for item in raw:
+            if not isinstance(item, dict):
+                continue
+            code = str(item.get("code") or item.get("symbol") or "").strip()
+            code = code.split(".", 1)[0].strip() if code else ""
+            dst = str(item.get("to") or "").strip()
+            if not code or not dst:
+                continue
+            rules.append((
+                code,
+                dst,
+                cls._parse_optional_date(item.get("start_date")),
+                cls._parse_optional_date(item.get("end_date")),
+            ))
+        return rules
+
+    @staticmethod
+    def _apply_mapping(
+        concept: str,
+        day: date | None,
+        rules: list[tuple[str, str, date | None, date | None]],
+    ) -> str:
+        """与概念龙头/接力周期一致: 遍历全部规则, 最后一个命中规则生效。"""
+        mapped = concept
+        if day is None:
+            return mapped
+        for src, dst, start, end in rules:
+            if src != concept:
+                continue
+            if start is not None and day < start:
+                continue
+            if end is not None and day > end:
+                continue
+            mapped = dst
+        return mapped
+
+    @staticmethod
     def _stage_payload(stage: dict[str, Any]) -> dict[str, Any] | None:
         start = str(stage.get("start") or "").strip()[:10]
         end = str(stage.get("end") or "").strip()[:10]
@@ -180,34 +256,104 @@ class StockConceptService:
 
         概念来自 ext_limit_up_concept 的涨停概念日 (与「概念」开关同一口径);
         周期阶段来自本地 concept_leader_cycle 缓存, 每个概念取最新一份缓存。
+
+        周期缓存按映射后的概念主题生成 (params.mappings / params.stock_mappings),
+        因此这里也按缓存记录的映射规则逐日映射个股原始涨停概念与标的归属,
+        再匹配缓存主题; 未命中任何映射规则时等价于原始概念精确匹配。
         """
         raw_symbol = str(symbol or "").strip()
         normalized = raw_symbol.upper()
         result: dict[str, Any] = {"symbol": raw_symbol, "items": []}
         if not normalized:
             return result
-        concept_days: dict[str, list[str]] = {}
+        raw_days: list[tuple[str, str]] = []
         for item in self.concepts_in_range(
             symbol, start=start, end=end, max_lookback=max_lookback,
         )["items"]:
             day = str(item.get("date") or "")
+            if not day:
+                continue
             for concept in item.get("concepts") or []:
                 name = str(concept or "").strip()
-                if name and name not in concept_days.setdefault(name, []):
-                    concept_days[name].append(day)
-        if not concept_days:
+                if name and (day, name) not in raw_days:
+                    raw_days.append((day, name))
+        if not raw_days:
             return result
+        raw_days.sort(key=lambda pair: pair[0])
+        stock_code = normalized.split(".", 1)[0]
 
         records = self._load_cycle_records()
-        items: list[dict[str, Any]] = []
-        for concept, days in concept_days.items():
-            matches = [
-                record for record in records
-                if self._record_matches_concept(record, concept)
-            ]
-            if not matches:
+        # 同一缓存主题可能被多个原始概念/标的映射命中, 合并后再取最新缓存
+        matched_by_theme: dict[str, list[dict[str, Any]]] = {}
+        for record in records:
+            params = record.get("params")
+            params = params if isinstance(params, dict) else {}
+            concept_rules = self._parse_concept_rules(params.get("mappings"))
+            stock_rules = self._parse_stock_rules(params.get("stock_mappings"))
+
+            # 标的级映射生效的日期优先于原始概念归属: 该日按映射目标分组判定
+            stock_groups_by_day: dict[str, list[str]] = {}
+            for day, _ in raw_days:
+                if day in stock_groups_by_day:
+                    continue
+                day_date = self._parse_optional_date(day)
+                if day_date is None:
+                    continue
+                groups: list[str] = []
+                for code, to_name, rule_start, rule_end in stock_rules:
+                    if code != stock_code:
+                        continue
+                    if rule_start is not None and day_date < rule_start:
+                        continue
+                    if rule_end is not None and day_date > rule_end:
+                        continue
+                    group = self._apply_mapping(to_name, day_date, concept_rules)
+                    if group and group not in groups:
+                        groups.append(group)
+                if groups:
+                    stock_groups_by_day[day] = groups
+
+            days: list[str] = []
+            matched_concepts: list[str] = []
+            for day, concept in raw_days:
+                stock_groups = stock_groups_by_day.get(day)
+                if stock_groups:
+                    if any(
+                        self._record_matches_concept(record, group)
+                        for group in stock_groups
+                    ) and day not in days:
+                        days.append(day)
+                    continue
+                mapped = self._apply_mapping(
+                    concept, self._parse_optional_date(day), concept_rules,
+                )
+                if self._record_matches_concept(record, mapped):
+                    if day not in days:
+                        days.append(day)
+                    if concept not in matched_concepts:
+                        matched_concepts.append(concept)
+            if not days:
                 continue
-            record = max(matches, key=self._cycle_sort_key)
+            theme = str(record.get("theme") or "").strip()
+            if not theme:
+                tab_key = str(record.get("tab_key") or "").strip()
+                fallback = matched_concepts[0] if matched_concepts else ""
+                theme = (
+                    tab_key.split(":", 1)[1]
+                    if tab_key.startswith("concept:") else fallback
+                )
+            days.sort()
+            matched_by_theme.setdefault(theme, []).append({
+                "record": record,
+                "theme": theme,
+                "days": days,
+                "concepts": matched_concepts,
+            })
+
+        items: list[dict[str, Any]] = []
+        for theme, candidates in matched_by_theme.items():
+            chosen = max(candidates, key=lambda c: self._cycle_sort_key(c["record"]))
+            record = chosen["record"]
             stages: list[dict[str, Any]] = []
             for chain in record.get("chains") or []:
                 if not isinstance(chain, dict):
@@ -225,11 +371,15 @@ class StockConceptService:
                 int(s.get("chain") or 0), int(s.get("stage") or 0), str(s.get("start") or ""),
             ))
             items.append({
-                "concept": concept,
-                "concept_days": days,
+                "concept": theme,
+                "concept_days": chosen["days"],
+                "matched_concepts": chosen["concepts"],
                 "tab_key": record.get("tab_key"),
-                "theme": record.get("theme") or concept,
-                "fingerprint": record.get("fingerprint") or record.get("_cache_path", "").removesuffix(".json"),
+                "theme": record.get("theme") or theme,
+                "fingerprint": (
+                    record.get("fingerprint")
+                    or record.get("_cache_path", "").removesuffix(".json")
+                ),
                 "as_of": record.get("as_of"),
                 "window_start": record.get("window_start"),
                 "window_end": record.get("window_end"),
